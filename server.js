@@ -276,12 +276,59 @@ require('http').createServer = function(requestListener) {
       return true;
     }
 
+    // BBL_OUTPUT_STATE_SNAPSHOT_API_V1: Output viewers can request the current
+    // complete state after connecting, instead of waiting for the next verse action.
+    if (req.method === 'GET' && urlClean === '/api/output-state') {
+      const state = isValidOperatorOutputState(global.__latestOperatorState)
+        ? global.__latestOperatorState
+        : (latestOutputMessages['operator-state'] || null);
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end(JSON.stringify({ ok: true, state: isValidOperatorOutputState(state) ? state : null }));
+      return true;
+    }
+
     if (req.method === 'POST' && urlClean === '/api/slave-action') {
       let body = '';
       req.on('data', chunk => { body += chunk.toString(); });
       req.on('end', () => {
         try {
           const pkt = JSON.parse(body || '{}');
+          if (pkt.type === 'OPERATOR_STATE_HEARTBEAT') {
+            const state = pkt.state;
+            if (isValidOperatorOutputState(state)) {
+              const previousState = global.__latestOperatorState || {};
+              let previousSignature = '';
+              let nextSignature = '';
+              try { previousSignature = JSON.stringify(previousState); } catch (error) {}
+              try { nextSignature = JSON.stringify(state); } catch (error) {}
+
+              global.__latestOperatorState = state;
+
+              // Only relay if the snapshot is actually new. Ordinary heartbeat
+              // packets must not restart verse/layout animations on live viewers.
+              if (nextSignature && nextSignature !== previousSignature) {
+                relayOperatorState(state);
+              } else if (!latestOutputMessages['operator-state']) {
+                relayOperatorState(state);
+              }
+
+              // Keep the full state in the same server-side session backup used
+              // by /api/live-session. Save only when the payload has changed.
+              if (!MASTER_SESSION.localStorageBackup) MASTER_SESSION.localStorageBackup = {};
+              if (nextSignature && MASTER_SESSION.localStorageBackup.bible_live_payload !== nextSignature) {
+                MASTER_SESSION.localStorageBackup.bible_live_payload = nextSignature;
+                MASTER_SESSION.updatedAt = Date.now();
+                saveMasterSession();
+              }
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            res.end(JSON.stringify({ ok: true, accepted: isValidOperatorOutputState(state) }));
+            return;
+          }
           if (pkt.type === 'OPERATOR_STATE_SYNC') {
             global.__latestOperatorState = pkt.state || {};
             relayOperatorState(global.__latestOperatorState);
@@ -433,6 +480,33 @@ let operatorProxyClients = [];
 
 let latestOutputMessages = {};
 let latestPastorFeed = null;
+
+// BBL_OUTPUT_INITIAL_STATE_RESTORE_V1
+function isValidOperatorOutputState(state) {
+  if (!state || typeof state !== 'object') return false;
+  const slots = Array.isArray(state.slots) ? state.slots : state.allSlots;
+  const mode = Number(state.displayMode);
+  return Array.isArray(slots) && slots.length > 0 && Number.isInteger(mode) && mode >= 1 && mode <= 4;
+}
+
+// Restore the last complete Output payload saved by the Operator. This gives
+// newly opened viewers a usable snapshot immediately after a server restart,
+// when the server's in-memory SSE/WebSocket caches would otherwise be empty.
+try {
+  const savedRaw = MASTER_SESSION && MASTER_SESSION.localStorageBackup
+    ? MASTER_SESSION.localStorageBackup.bible_live_payload
+    : null;
+  let savedState = savedRaw;
+  if (typeof savedState === 'string') savedState = JSON.parse(savedState);
+  if (isValidOperatorOutputState(savedState)) {
+    global.__latestOperatorState = savedState;
+    latestOutputMessages['operator-state'] = Object.assign({}, savedState, {
+      __msgId: 'operator-state-restored'
+    });
+  }
+} catch (error) {
+  console.warn('Saved Output state could not be restored:', error && error.message ? error.message : error);
+}
 
 function detectBackgroundImage(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
