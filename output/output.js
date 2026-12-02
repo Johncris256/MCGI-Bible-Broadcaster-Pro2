@@ -617,6 +617,12 @@ function renderOutputState(data) {
   // BIBLE_OUTPUT_IGNORE_SLAVE_CONTROL_PACKETS_V1: never let server control messages clear/rebuild Output canvases.
   if (!data || (!Array.isArray(data.slots) && !Array.isArray(data.allSlots))) return;
 
+  // Expose the last applied state revision so the startup snapshot request can
+  // avoid replaying a state already delivered by SSE or another transport.
+  if (typeof data.__stateRevision === 'string' && data.__stateRevision) {
+    window.__bibleAppliedOutputStateRevision = data.__stateRevision;
+  }
+
   // Prefer the per-sync revision ID. A user can navigate back to the same verse
   // within a second and it must render; only mirror copies of one revision skip.
   let payloadSignature = '';
@@ -894,12 +900,69 @@ if (window.visualViewport) {
 }
 window.addEventListener('orientationchange', scheduleOutputViewportRefit, { passive: true });
 
+// BBL_OUTPUT_INITIAL_STATE_REQUEST_V1
+let __bibleOutputStateRequestInFlight = false;
+let __bibleOutputStateRetryTimer = null;
+let __bibleOutputStateRetryCount = 0;
+
+async function requestLatestOutputState() {
+  if (__bibleOutputStateRequestInFlight) return false;
+  __bibleOutputStateRequestInFlight = true;
+  try {
+    const response = await fetch('/api/output-state', { cache: 'no-store' });
+    if (!response.ok) return false;
+    const result = await response.json();
+    const state = result && result.state;
+    const slots = state && (Array.isArray(state.slots) ? state.slots : state.allSlots);
+    const mode = Number(state && state.displayMode);
+    if (!Array.isArray(slots) || slots.length === 0 || !Number.isInteger(mode) || mode < 1 || mode > 4) {
+      return false;
+    }
+
+    const revision = typeof state.__stateRevision === 'string' ? state.__stateRevision : '';
+    if (!revision || revision !== window.__bibleAppliedOutputStateRevision) {
+      if (typeof renderOutputState === 'function') renderOutputState(state);
+    }
+    return true;
+  } catch (error) {
+    return false;
+  } finally {
+    __bibleOutputStateRequestInFlight = false;
+  }
+}
+
+async function attemptOutputStateInitialization() {
+  const found = await requestLatestOutputState();
+  if (found && __bibleOutputStateRetryTimer) {
+    clearInterval(__bibleOutputStateRetryTimer);
+    __bibleOutputStateRetryTimer = null;
+  }
+}
+
+// Try immediately, then retry briefly while the Operator reconnects to a
+// sleeping/restarted server. Stop once a valid snapshot has been obtained.
+attemptOutputStateInitialization();
+__bibleOutputStateRetryTimer = setInterval(() => {
+  __bibleOutputStateRetryCount += 1;
+  if (__bibleOutputStateRetryCount > 45) {
+    clearInterval(__bibleOutputStateRetryTimer);
+    __bibleOutputStateRetryTimer = null;
+    return;
+  }
+  attemptOutputStateInitialization();
+}, 1000);
+window.addEventListener('online', attemptOutputStateInitialization);
+
 // WEBSOCKET REAL-TIME SYNC ENGINE (OBS + ALL BROWSERS)
 function connectLiveSocket() {
   const wsHost = window.location.host || 'localhost:5000';
-  const ws = new WebSocket('ws://' + wsHost);
+  const wsProtocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const ws = new WebSocket(wsProtocol + wsHost);
 
-  ws.onopen = () => console.log('✓ Connected to Bible Live Broadcast Feed');
+  ws.onopen = () => {
+    console.log('✓ Connected to Bible Live Broadcast Feed');
+    attemptOutputStateInitialization();
+  };
   ws.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
