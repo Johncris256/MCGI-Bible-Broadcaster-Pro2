@@ -88,6 +88,8 @@
 
   let previousMode = modeFromClass(stageAtStartup && stageAtStartup.className);
   let generation = 0;
+  // BIBLE_OUTPUT_STATE_REVISION_ORDER_GUARD_V1: monotonically reject duplicate or late multi-transport payloads.
+  let lastOutputPayloadRevision = Number(window.__bibleOutputLastRenderedRevision) || 0;
   let activeRun = null;
 
   function getDirectRenderBoxes(stage) {
@@ -541,51 +543,105 @@
     run.frames.add(run.finishFrame);
   }
 
+  function getStableSlotId(box, fallbackPosition) {
+    if (!box || !box.dataset) return fallbackPosition;
+    const raw = box.dataset.slotId !== undefined ? box.dataset.slotId : box.dataset.slotBox;
+    const id = Number.parseInt(raw, 10);
+    return Number.isInteger(id) && id >= 0 && id < 4 ? id : fallbackPosition;
+  }
+
+  function getNextVisibleSlotIds(data, mode) {
+    const sourceSlots = Array.isArray(data && data.slots) && data.slots.length
+      ? data.slots
+      : (Array.isArray(data && data.allSlots) ? data.allSlots : []);
+    const limit = Math.min(4, sourceSlots.length);
+    const requested = Array.isArray(data && data.displayOrder) ? data.displayOrder : [];
+    const normalized = [];
+    requested.forEach(raw => {
+      const id = Number(raw);
+      if (Number.isInteger(id) && id >= 0 && id < limit && !normalized.includes(id)) normalized.push(id);
+    });
+    for (let id = 0; id < limit; id++) if (!normalized.includes(id)) normalized.push(id);
+    return normalized.slice(0, mode);
+  }
+
   window.renderOutputState = function (data) {
-    if (!data) return originalRenderOutputState.apply(this, arguments);
+    // BIBLE_OUTPUT_REJECT_NON_DISPLAY_PACKETS_BEFORE_MODE_V1
+    // The shared WebSocket carries PILOT_LOCK_STATE / JOIN_REJECTED control packets.
+    // Reject them BEFORE readMode(), because readMode() defaults missing displayMode to 1.
+    // Otherwise a pilot heartbeat can be mistaken for a real switch to 1 Full.
+    if (!data || typeof data !== 'object') return;
+    const __displaySlots = Array.isArray(data.slots) ? data.slots : data.allSlots;
+    if (!Array.isArray(__displaySlots) || __displaySlots.length === 0) return;
+    const __displayMode = Number(data.displayMode);
+    if (!Number.isInteger(__displayMode) || __displayMode < 1 || __displayMode > 4) return;
+    const incomingOutputRevision = Number(data.__outputStateRevision);
+    if (Number.isFinite(incomingOutputRevision) && incomingOutputRevision > 0) {
+      if (incomingOutputRevision <= lastOutputPayloadRevision) return;
+      lastOutputPayloadRevision = incomingOutputRevision;
+    }
 
     const nextMode = readMode(data);
     const oldMode = previousMode;
+    const stage = document.getElementById('multiSlotStage');
+    if (!stage) {
+      previousMode = nextMode;
+      return originalRenderOutputState.apply(this, arguments);
+    }
+
+    // Capture the currently visible tiles by their permanent Slot ID.
+    const oldBoxes = getDirectRenderBoxes(stage);
+    const oldEntries = oldBoxes.map((box, position) => ({
+      id: getStableSlotId(box, position),
+      position,
+      box,
+      canvas: getCanvas(box),
+      rect: getCanvas(box).getBoundingClientRect()
+    }));
+    const nextSlotIds = getNextVisibleSlotIds(data, nextMode);
+    const oldOrder = oldEntries.map(entry => entry.id);
     const modeChanged = nextMode !== oldMode;
+    const orderChanged = oldOrder.length !== nextSlotIds.length ||
+      oldOrder.some((id, index) => id !== nextSlotIds[index]);
     previousMode = nextMode;
-    if (!modeChanged) return originalRenderOutputState.apply(this, arguments);
+
+    if (!modeChanged && !orderChanged) return originalRenderOutputState.apply(this, arguments);
 
     generation += 1;
     cancelActiveRun();
     const thisGeneration = generation;
-    const stage = document.getElementById('multiSlotStage');
-    if (!stage) return originalRenderOutputState.apply(this, arguments);
 
     const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const willBeHidden = !!data.hideVerseBox || document.body.classList.contains('hide-verse-box-active');
-    if (reducedMotion || willBeHidden) return originalRenderOutputState.apply(this, arguments);
+    // 1 Full is a single-canvas presentation: no FLIP/swap movement.
+    // output.js applies the simple fade-only verse entrance instead.
+    if (reducedMotion || willBeHidden || nextMode === 1) return originalRenderOutputState.apply(this, arguments);
 
-    const oldBoxes = getDirectRenderBoxes(stage);
-    const oldCanvases = oldBoxes.map(getCanvas);
-    const oldRects = oldCanvases.map((canvas) => canvas.getBoundingClientRect());
     const oldStageScale = getStageScale(stage);
-    const stageRectBefore = stage.getBoundingClientRect();
     const viewportRect = getViewportRect();
-    const slotsCount = Array.isArray(data.slots) && data.slots.length > 0
-      ? Math.min(data.slots.length, nextMode)
-      : 0;
+    const oldRectById = new Map(oldEntries.map(entry => [entry.id, entry.rect]));
+    const nextIdSet = new Set(nextSlotIds);
     const exitGhosts = [];
-    // 1 Full -> 2 Split uses a fixed visual snapshot for Tile 1. It is the
-    // exact reverse of the already-liked 2 Split -> 1 Full movement and
-    // prevents the stage's mode-specific transform from causing a first-frame
-    // vertical jump before Tile 2 enters.
-    const reverseOneToTwoGhost = (oldMode === 1 && nextMode === 2 && oldBoxes[0])
-      ? createExitGhost(oldBoxes[0], oldStageScale, getCanvas(oldBoxes[0]))
+
+    // 1 Full -> 2 Split keeps its established reverse transition only when
+    // the same permanent slot remains in the first position.
+    const reverseFirstId = oldEntries.length ? oldEntries[0].id : null;
+    const firstSlotIsUnchanged = nextSlotIds.length > 0 && reverseFirstId === nextSlotIds[0];
+    const reverseOneToTwoGhost = (oldMode === 1 && nextMode === 2 && firstSlotIsUnchanged && oldEntries[0])
+      ? createExitGhost(oldEntries[0].box, oldStageScale, getCanvas(oldEntries[0].box))
       : null;
 
-    // Keep the old canvas of each removed slot visible until its exit completes.
-    for (let index = slotsCount; index < oldBoxes.length; index++) {
-      const ghost = createExitGhost(oldBoxes[index], oldStageScale);
+    // A ghost is made only for a Slot ID that is no longer visible. Existing
+    // Slot IDs stay attached to their own canvas while the DOM order changes.
+    oldEntries.forEach(entry => {
+      if (nextIdSet.has(entry.id)) return;
+      const ghost = createExitGhost(entry.box, oldStageScale);
       if (ghost) {
-        ghost.slotIndex = index;
+        ghost.slotIndex = entry.position;
+        ghost.slotId = entry.id;
         exitGhosts.push(ghost);
       }
-    }
+    });
 
     stage.setAttribute('data-layout-animating', 'true');
     window.__bibleLayoutTransitionInProgress = true;
@@ -600,9 +656,13 @@
     if (thisGeneration !== generation) return result;
 
     const newBoxes = getDirectRenderBoxes(stage);
-    const newCanvases = newBoxes.map(getCanvas);
-    const newRects = newCanvases.map((canvas) => canvas.getBoundingClientRect());
-    const newStageRect = stage.getBoundingClientRect();
+    const newEntries = newBoxes.map((box, position) => ({
+      id: getStableSlotId(box, position),
+      position,
+      box,
+      canvas: getCanvas(box),
+      rect: getCanvas(box).getBoundingClientRect()
+    }));
     const newStageScale = getStageScale(stage);
     const run = {
       generation: thisGeneration,
@@ -615,7 +675,7 @@
     };
     activeRun = run;
 
-    exitGhosts.forEach((ghost) => {
+    exitGhosts.forEach(ghost => {
       document.body.appendChild(ghost.element);
       const exitDirection = getExitDirection(oldMode, nextMode, ghost.slotIndex);
       animateCanvasExit(run, ghost, viewportRect, exitDirection);
@@ -623,36 +683,34 @@
 
     if (reverseOneToTwoGhost) document.body.appendChild(reverseOneToTwoGhost.element);
 
-    const sharedCount = Math.min(oldCanvases.length, newCanvases.length);
     const isReverseOneToTwo = oldMode === 1 && nextMode === 2 && !!reverseOneToTwoGhost;
-
-    // Every shared tile FLIPs at the same time as entering/exiting tiles.
-    // In particular, 4-grid -> 1-full is the exact temporal reverse of
-    // 1-full -> 4-grid: tile 1 expands toward the full-screen center WHILE
-    // tiles 2/3/4 leave through the same off-screen positions they entered from.
-    // Do not delay tile 1; the former delay left it stranded in the top-left.
-    for (let index = 0; index < sharedCount; index++) {
-      if (isReverseOneToTwo && index === 0) continue;
-      animateCanvasFlip(run, newCanvases[index], oldRects[index], newRects[index], newStageScale);
-    }
+    newEntries.forEach(entry => {
+      const oldRect = oldRectById.get(entry.id);
+      if (oldRect) {
+        if (isReverseOneToTwo && entry.id === reverseFirstId) return;
+        animateCanvasFlip(run, entry.canvas, oldRect, entry.rect, newStageScale);
+      } else {
+        const entranceDirection = getEntranceDirection(oldMode, nextMode, entry.position);
+        animateCanvasEnter(run, entry.canvas, entry.rect, viewportRect, newStageScale, entranceDirection);
+      }
+    });
 
     if (isReverseOneToTwo) {
-      const moved = animateReverseOneToTwoGhost(
+      const firstEntry = newEntries.find(entry => entry.id === reverseFirstId);
+      const moved = firstEntry && animateReverseOneToTwoGhost(
         run,
         reverseOneToTwoGhost,
-        newRects[0],
+        firstEntry.rect,
         oldStageScale,
-        newCanvases[0]
+        firstEntry.canvas
       );
       if (!moved) {
         if (reverseOneToTwoGhost.element.parentNode) reverseOneToTwoGhost.element.remove();
-        animateCanvasFlip(run, newCanvases[0], oldRects[0], newRects[0], newStageScale);
+        if (firstEntry) {
+          const oldRect = oldRectById.get(firstEntry.id);
+          if (oldRect) animateCanvasFlip(run, firstEntry.canvas, oldRect, firstEntry.rect, newStageScale);
+        }
       }
-    }
-
-    for (let index = oldCanvases.length; index < newCanvases.length; index++) {
-      const entranceDirection = getEntranceDirection(oldMode, nextMode, index);
-      animateCanvasEnter(run, newCanvases[index], newRects[index], viewportRect, newStageScale, entranceDirection);
     }
 
     if (run.cleanups.size === 0 && run.frames.size === 0) {
