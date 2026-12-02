@@ -838,6 +838,7 @@
         <button type="button" class="mode-pill" data-mode="3" title="Left-click: select layout · Right-click: adjust layout settings">3 Split</button>
         <button type="button" class="mode-pill" data-mode="4" title="Left-click: select layout · Right-click: adjust layout settings">4 Grid (2x2)</button>
       </div>
+      <button type="button" id="resetSlotOrderBtn" class="std-btn" title="Restore Slot 1–4 default order without clearing any verses">↺ RESET ORDER</button>
 
   </header>
 
@@ -1416,7 +1417,7 @@
     </div>
   </div>
 
-  <script src="operator.js?v=20261126-multiply-intensity-v1"></script>
+  <script src="operator.js?v=20261202-stable-slot-identity-v3"></script>
 
   <script id="QUICK_VERSE_HISTORY_PANEL">
     (function initQuickVerseHistoryPanel() {
@@ -1692,21 +1693,14 @@
 
     // Tukuyin ang aktibong layout at kunin ang mga talata sa Operator Workspace
     function publishFeedToPastor() {
-      // 1. Hanapin ang active layout mula sa mga buttons o workspace class
+      // 1. Read the actual layout ID, not the button label. The 1 Full
+      // button now includes the active permanent Slot number (e.g. Slot 4 Live),
+      // so parsing digits from its text could incorrectly select 4 Grid.
       let activeLayoutCount = 1;
-      const layoutBtns = Array.from(document.querySelectorAll('button, .btn, .layout-btn, [class*="layout"]'));
-      const activeBtn = layoutBtns.find(b => {
-        const t = (b.innerText || '').toLowerCase();
-        const isSelected = b.classList.contains('active') || b.classList.contains('selected');
-        return isSelected && (t.includes('split') || t.includes('grid') || t.includes('full') || t.includes('1') || t.includes('2') || t.includes('3') || t.includes('4'));
-      });
-
+      const activeBtn = document.querySelector('.mode-pill.active, .mode-pill.selected');
       if (activeBtn) {
-        const txt = activeBtn.innerText.toLowerCase();
-        if (txt.includes('4') || txt.includes('grid')) activeLayoutCount = 4;
-        else if (txt.includes('3')) activeLayoutCount = 3;
-        else if (txt.includes('2')) activeLayoutCount = 2;
-        else activeLayoutCount = 1;
+        const mode = Number.parseInt(activeBtn.dataset.mode, 10);
+        if (Number.isInteger(mode) && mode >= 1 && mode <= 4) activeLayoutCount = mode;
       }
 
       // 2. Hanapin ang mga slots sa Operator UI
@@ -1838,35 +1832,13 @@
     };
 
     function getOperatorTopLevelSlots() {
+      // The card's data-slot is its permanent zero-based identity, not its grid position.
       const slotsById = [null, null, null, null];
-      for (let i = 0; i < 4; i++) {
-        const el = document.querySelector(`[data-slot-id="${i}"], [data-slot="${i}"], [data-slot-index="${i}"], #slot-${i}, #slot${i}, #slot_${i}, [data-slot-id="${i+1}"], [data-slot="${i+1}"], [data-slot-index="${i+1}"], #slot-${i+1}, #slot${i+1}, #slot_${i+1}`);
-        if (el) slotsById[i] = el;
-      }
-      if (slotsById.every(Boolean)) return slotsById;
-
-      const allCandidates = Array.from(document.querySelectorAll('.slot-card, [id*="slot"], [class*="slot"], .card')).filter(el => {
-        return (el.innerText || '').toUpperCase().includes('SLOT');
+      document.querySelectorAll('.slot-card[data-slot]').forEach(el => {
+        const id = Number.parseInt(el.dataset.slot, 10);
+        if (Number.isInteger(id) && id >= 0 && id < 4) slotsById[id] = el;
       });
-
-      const topLevel = allCandidates.filter(el => {
-        return !allCandidates.some(other => other !== el && other.contains(el));
-      });
-
-      const matched = [null, null, null, null];
-      topLevel.forEach(el => {
-        const txt = (el.innerText || '').toUpperCase();
-        for (let n = 1; n <= 4; n++) {
-          if (new RegExp(`\\bSLOT\\s*${n}\\b`).test(txt)) {
-            if (!matched[n - 1]) matched[n - 1] = el;
-          }
-        }
-      });
-
-      for (let n = 0; n < 4; n++) {
-        if (!matched[n] && topLevel[n]) matched[n] = topLevel[n];
-      }
-      return matched;
+      return slotsById;
     }
 
     function extractCleanWords(slotEl) {
