@@ -1560,6 +1560,7 @@
       renderHistoryList();
     });
 
+    /* SLOT_OPERATOR_SINGLE_TRANSPORT_V1 */
     function sendSlavePacket(actionPayload) {
       if (!isLoggedIn) return;
       const packet = {
@@ -1570,18 +1571,35 @@
         ...actionPayload,
         packetId: Date.now() + '_' + Math.random().toString(36).slice(2, 12)
       };
+
+      // WebSocket is the low-latency primary path. HTTP is used only as fallback;
+      // sending the same packet over both channels makes the server enqueue it twice.
+      let sentOverSocket = false;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(packet));
+        try {
+          ws.send(JSON.stringify(packet));
+          sentOverSocket = true;
+        } catch (error) {}
       }
-      fetch('/api/slave-action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(packet)
-      }).catch(() => {});
+
+      if (!sentOverSocket) {
+        fetch('/api/slave-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(packet)
+        }).catch(() => {});
+      }
     }
 
+    let lastAppliedIncomingStateSignature = '';
     async function applyIncomingState(data) {
       if (!data) return;
+      let incomingSignature = '';
+      try { incomingSignature = JSON.stringify(data); } catch (error) {}
+      if (incomingSignature && incomingSignature === lastAppliedIncomingStateSignature) {
+        return;
+      }
+      if (incomingSignature) lastAppliedIncomingStateSignature = incomingSignature;
       latestOutputPayload = data;
       if (data.pilots) updateSlotDropdownLocks(data.pilots);
       const sourceSlots = data.allSlots || data.slots;
@@ -1596,7 +1614,20 @@
             localSlotState.transId = slotObj.transId;
             localSlotState.versionName = ver;
             transSelect.value = slotObj.transId;
-            ensureBibleLoaded(slotObj.transId);
+            await ensureBibleLoaded(slotObj.transId);
+          }
+
+          // The verse text alone is not enough: localNextVerse/localPrevVerse
+          // navigate using this cursor. Keep it aligned with the Main Operator.
+          const incomingBookIndex = Number(slotObj.bookIndex);
+          if (Number.isInteger(incomingBookIndex) && incomingBookIndex >= 0) {
+            localSlotState.bookIndex = incomingBookIndex;
+          }
+          if (slotObj.chapter !== undefined && slotObj.chapter !== null) {
+            localSlotState.chapter = String(slotObj.chapter);
+          }
+          if (slotObj.verse !== undefined && slotObj.verse !== null) {
+            localSlotState.verse = String(slotObj.verse);
           }
 
           localSlotState.reference = ref;
@@ -1612,7 +1643,8 @@
           if (isLoggedIn) addVerseToHistory(ref, ver, localSlotState.transId, words);
 
           const mode = parseInt(data.displayMode, 10) || 1;
-          const isLive = mySlotIdx < mode;
+          const displayOrder = Array.isArray(data.displayOrder) ? data.displayOrder : [0, 1, 2, 3];
+          const isLive = displayOrder.slice(0, mode).some(slotId => Number(slotId) === mySlotIdx);
           liveStatusBadge.style.background = isLive ? '#ef4444' : '#334155';
           liveStatusBadge.style.color = '#ffffff';
           liveStatusBadge.textContent = isLive ? '● LIVE ON OUTPUT' : '● STAGING MODE';
