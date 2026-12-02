@@ -1,261 +1,73 @@
-// === [START] LIVE SERVER MEMORY SESSION + GOOGLE SHEETS PERSISTENCE ===
+// === [START] LIVE SERVER MEMORY SESSION ===
 const SESSION_CACHE_FILE = require('path').join(process.env.BIBLE_BROADCAST_DATA_DIR || __dirname, 'live-session-cache.json');
-const __sessionFs = require('fs');
 let MASTER_SESSION = { localStorageBackup: {}, updatedAt: 0 };
 try {
-  if (__sessionFs.existsSync(SESSION_CACHE_FILE)) {
-    const loaded = JSON.parse(__sessionFs.readFileSync(SESSION_CACHE_FILE, 'utf8'));
+  if (require('fs').existsSync(SESSION_CACHE_FILE)) {
+    const loaded = JSON.parse(require('fs').readFileSync(SESSION_CACHE_FILE, 'utf8'));
     if (loaded && typeof loaded === 'object') MASTER_SESSION = Object.assign(MASTER_SESSION, loaded);
   }
 } catch (e) {}
-if (!MASTER_SESSION.localStorageBackup || typeof MASTER_SESSION.localStorageBackup !== 'object') {
-  MASTER_SESSION.localStorageBackup = {};
-}
-
 function saveMasterSession() {
-  try {
-    __sessionFs.mkdirSync(require('path').dirname(SESSION_CACHE_FILE), { recursive: true });
-    __sessionFs.writeFileSync(SESSION_CACHE_FILE, JSON.stringify(MASTER_SESSION), 'utf8');
-  } catch (e) {}
+  try { require('fs').writeFileSync(SESSION_CACHE_FILE, JSON.stringify(MASTER_SESSION), 'utf8'); } catch (e) {}
 }
 
 const __liveMemoryClients = new Set();
 const __origCreateServer = require('http').createServer;
-const __GOOGLE_SHEETS_LOAD_RETRY_MS = 15000;
-const __GOOGLE_SHEETS_REQUEST_TIMEOUT_MS = 20000;
-const __GOOGLE_SHEETS_FLUSH_DEBOUNCE_MS = 850;
-let __sheetsLoaded = false;
-let __sheetsLoadPromise = null;
-let __sheetsLastLoadAttemptAt = 0;
-let __pendingSheetsBatch = Object.create(null);
-let __sheetsFlushTimer = null;
-let __sheetsFlushInFlight = false;
-let __sheetsRetryDelay = 5000;
-let __sheetsLastWarningAt = 0;
-
-function __googleSheetsConfig() {
-  const url = String(process.env.GOOGLE_SHEETS_WEBAPP_URL || '').trim();
-  const token = String(process.env.GOOGLE_SHEETS_TOKEN || '').trim();
-  return url && token ? { url, token } : null;
-}
-
-function __isPersistableSessionKey(key) {
-  return typeof key === 'string' && /^(bible_|hl_)/.test(key);
-}
-
-async function __googleSheetsRequest(action, extra) {
-  const config = __googleSheetsConfig();
-  if (!config) throw new Error('Google Sheets is not configured.');
-  if (typeof fetch !== 'function') throw new Error('This Node.js runtime does not provide fetch(); use Node.js 18 or newer.');
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), __GOOGLE_SHEETS_REQUEST_TIMEOUT_MS);
-  try {
-    const response = await fetch(config.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ token: config.token, action }, extra || {})),
-      redirect: 'follow',
-      signal: controller.signal
-    });
-    const responseText = await response.text();
-    let result;
-    try {
-      result = JSON.parse(responseText);
-    } catch (error) {
-      throw new Error('Google Sheets returned a non-JSON response (HTTP ' + response.status + ').');
-    }
-    if (!response.ok) throw new Error('Google Sheets request failed with HTTP ' + response.status + '.');
-    if (!result || result.ok !== true) {
-      throw new Error(result && result.error ? String(result.error) : 'Google Sheets rejected the ' + action + ' request.');
-    }
-    return result;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function ensureMasterSessionLoadedFromSheets() {
-  if (!__googleSheetsConfig()) return false;
-  if (__sheetsLoaded) return true;
-  if (__sheetsLoadPromise) return __sheetsLoadPromise;
-  if (Date.now() - __sheetsLastLoadAttemptAt < __GOOGLE_SHEETS_LOAD_RETRY_MS) return false;
-
-  __sheetsLastLoadAttemptAt = Date.now();
-  __sheetsLoadPromise = (async () => {
-    try {
-      const result = await __googleSheetsRequest('load');
-      const restored = result.localStorageBackup && typeof result.localStorageBackup === 'object' && !Array.isArray(result.localStorageBackup)
-        ? result.localStorageBackup
-        : {};
-      const safeStorage = {};
-      Object.keys(restored).forEach(key => {
-        if (__isPersistableSessionKey(key) && typeof restored[key] === 'string') safeStorage[key] = restored[key];
-      });
-
-      // Google Sheets is the durable source of truth when configured.
-      MASTER_SESSION.localStorageBackup = safeStorage;
-      MASTER_SESSION.updatedAt = Number(result.updatedAt) || MASTER_SESSION.updatedAt || 0;
-      __sheetsLoaded = true;
-      saveMasterSession();
-      console.log('[Google Sheets] Restored ' + Object.keys(safeStorage).length + ' session key(s).');
-      return true;
-    } catch (error) {
-      const now = Date.now();
-      if (now - __sheetsLastWarningAt > 30000) {
-        console.warn('[Google Sheets] Session restore unavailable; using local fallback for now: ' + error.message);
-        __sheetsLastWarningAt = now;
-      }
-      return false;
-    } finally {
-      __sheetsLoadPromise = null;
-    }
-  })();
-  return __sheetsLoadPromise;
-}
-
-function scheduleGoogleSheetsFlush(delayMs) {
-  if (!__googleSheetsConfig() || __sheetsFlushTimer || __sheetsFlushInFlight || Object.keys(__pendingSheetsBatch).length === 0) return;
-  __sheetsFlushTimer = setTimeout(() => {
-    __sheetsFlushTimer = null;
-    flushGoogleSheetsQueue();
-  }, Math.max(0, delayMs));
-  if (__sheetsFlushTimer && typeof __sheetsFlushTimer.unref === 'function') __sheetsFlushTimer.unref();
-}
-
-function queueGoogleSheetsSave(batch) {
-  if (!__googleSheetsConfig() || !batch || typeof batch !== 'object') return;
-  Object.keys(batch).forEach(key => {
-    if (__isPersistableSessionKey(key)) __pendingSheetsBatch[key] = String(batch[key]);
-  });
-  scheduleGoogleSheetsFlush(__GOOGLE_SHEETS_FLUSH_DEBOUNCE_MS);
-}
-
-async function flushGoogleSheetsQueue() {
-  if (!__googleSheetsConfig() || __sheetsFlushInFlight || Object.keys(__pendingSheetsBatch).length === 0) return;
-  __sheetsFlushInFlight = true;
-  const batch = __pendingSheetsBatch;
-  __pendingSheetsBatch = Object.create(null);
-  try {
-    const result = await __googleSheetsRequest('save', { batch });
-    __sheetsRetryDelay = 5000;
-    console.log('[Google Sheets] Saved ' + Object.keys(batch).length + ' session key(s)' + (result.updatedAt ? ' at ' + new Date(result.updatedAt).toISOString() : '') + '.');
-  } catch (error) {
-    // Keep the newest value for each key. New changes received during the request win.
-    __pendingSheetsBatch = Object.assign(Object.create(null), batch, __pendingSheetsBatch);
-    const now = Date.now();
-    if (now - __sheetsLastWarningAt > 30000) {
-      console.warn('[Google Sheets] Autosave failed; queued data will retry: ' + error.message);
-      __sheetsLastWarningAt = now;
-    }
-    scheduleGoogleSheetsFlush(__sheetsRetryDelay);
-    __sheetsRetryDelay = Math.min(__sheetsRetryDelay * 2, 60000);
-  } finally {
-    __sheetsFlushInFlight = false;
-    if (Object.keys(__pendingSheetsBatch).length > 0) {
-      scheduleGoogleSheetsFlush(__sheetsRetryDelay === 5000 ? 250 : __sheetsRetryDelay);
-    }
-  }
-}
-
 require('http').createServer = function(requestListener) {
   return __origCreateServer.call(this, function(req, res) {
     const parsed = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
-
     if (req.method === 'GET' && parsed.pathname === '/api/live-session-stream') {
-      (async () => {
-        await ensureMasterSessionLoadedFromSheets();
-        if (res.destroyed || res.writableEnded) return;
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          'Connection': 'keep-alive',
-          'Access-Control-Allow-Origin': '*'
-        });
-        res.write('data: ' + JSON.stringify({ type: 'init-storage', storage: MASTER_SESSION.localStorageBackup || {} }) + '\n\n');
-        __liveMemoryClients.add(res);
-        req.on('close', () => __liveMemoryClients.delete(res));
-      })().catch(error => {
-        if (!res.headersSent && !res.destroyed) {
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'Session stream unavailable.' }));
-        }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'Access-Control-Allow-Origin': '*'
       });
+      res.write('data: ' + JSON.stringify({ type: 'init-storage', storage: MASTER_SESSION.localStorageBackup || {} }) + '\n\n');
+      __liveMemoryClients.add(res);
+      req.on('close', () => __liveMemoryClients.delete(res));
       return;
     }
-
     if (parsed.pathname === '/api/live-session') {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
-
       if (req.method === 'GET') {
-        (async () => {
-          await ensureMasterSessionLoadedFromSheets();
-          if (res.destroyed || res.writableEnded) return;
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify(MASTER_SESSION));
-        })().catch(error => {
-          if (!res.headersSent && !res.destroyed) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'Unable to load live session.' }));
-          }
-        });
-        return;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(MASTER_SESSION));
       }
-
       if (req.method === 'POST') {
         let body = '';
-        req.on('data', chunk => { body += chunk; });
-        req.on('end', async () => {
-          let data;
+        req.on('data', c => { body += c; });
+        req.on('end', () => {
           try {
-            data = JSON.parse(body || '{}');
-          } catch (error) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ ok: false, error: 'Invalid JSON request body.' }));
-          }
-
-          try {
-            await ensureMasterSessionLoadedFromSheets();
+            const data = JSON.parse(body || '{}');
             if (!MASTER_SESSION.localStorageBackup) MASTER_SESSION.localStorageBackup = {};
-
-            let changedBatch = null;
-            if (data.batch && typeof data.batch === 'object' && !Array.isArray(data.batch)) {
-              changedBatch = {};
-              Object.keys(data.batch).forEach(key => {
-                MASTER_SESSION.localStorageBackup[key] = String(data.batch[key]);
-                changedBatch[key] = String(data.batch[key]);
-              });
-            } else if (typeof data.key === 'string' && data.key) {
-              MASTER_SESSION.localStorageBackup[data.key] = String(data.value);
-              changedBatch = { [data.key]: String(data.value) };
-            }
-
-            if (changedBatch && Object.keys(changedBatch).length > 0) {
+            if (data.batch && typeof data.batch === 'object') {
+              Object.assign(MASTER_SESSION.localStorageBackup, data.batch);
               MASTER_SESSION.updatedAt = Date.now();
               saveMasterSession();
-              queueGoogleSheetsSave(changedBatch);
-              const msg = 'data: ' + JSON.stringify({ type: 'storage-sync', clientId: data.clientId || null, batch: changedBatch }) + '\n\n';
-              __liveMemoryClients.forEach(client => { try { client.write(msg); } catch (e) {} });
+              const msg = 'data: ' + JSON.stringify({ type: 'storage-sync', clientId: data.clientId || null, batch: data.batch }) + '\n\n';
+              __liveMemoryClients.forEach(c => { try { c.write(msg); } catch (e) {} });
+            } else if (data.key) {
+              MASTER_SESSION.localStorageBackup[data.key] = data.value;
+              MASTER_SESSION.updatedAt = Date.now();
+              saveMasterSession();
+              const msg = 'data: ' + JSON.stringify({ type: 'storage-sync', clientId: data.clientId || null, key: data.key, value: data.value }) + '\n\n';
+              __liveMemoryClients.forEach(c => { try { c.write(msg); } catch (e) {} });
             }
-
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ ok: true, queuedForCloudSave: !!__googleSheetsConfig() }));
-          } catch (error) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'Unable to save live session.' }));
-          }
+          } catch (e) {}
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
         });
         return;
       }
     }
-
     return requestListener.apply(this, arguments);
   });
 };
-// === [END] LIVE SERVER MEMORY SESSION + GOOGLE SHEETS PERSISTENCE ===
+// === [END] LIVE SERVER MEMORY SESSION ===
 
 // === UNIVERSAL PILOT LOCK & RELAY HOOK START ===
 (function installUniversalPilotHook() {
@@ -271,6 +83,37 @@ require('http').createServer = function(requestListener) {
   global.__slaveActionQueue = [];
   global.__slaveActionSeq = 1;
   global.__latestOperatorState = {};
+
+  // BIBLE_SERVER_OPERATOR_STATE_RELAY_V1
+  let lastRelayedOperatorState = '';
+  let lastRelayedOperatorStateAt = 0;
+  function relayOperatorState(state) {
+    if (!state || typeof state !== 'object') return;
+    let signature = '';
+    try { signature = JSON.stringify(state); } catch (error) { return; }
+    const now = Date.now();
+    if (signature && signature === lastRelayedOperatorState && now - lastRelayedOperatorStateAt < 1200) return;
+    lastRelayedOperatorState = signature;
+    lastRelayedOperatorStateAt = now;
+
+    // Push to all WebSocket clients; the Main Operator ignores raw state packets,
+    // while each Slot Operator applies the new authoritative slot state immediately.
+    if (global.__wsBroadcastAll) {
+      try { global.__wsBroadcastAll(signature); } catch (error) {}
+    }
+
+    // The Output page already has an EventSource receiver for /api/output-stream.
+    // Cache the newest state for newly-opened Output pages and push live updates.
+    try {
+      global.__operatorOutputStateSeq = (global.__operatorOutputStateSeq || 0) + 1;
+      const outputMessage = Object.assign({}, state, {
+        __msgId: 'operator-state-' + global.__operatorOutputStateSeq
+      });
+      latestOutputMessages['operator-state'] = outputMessage;
+      const ssePacket = 'data: ' + JSON.stringify(outputMessage) + '\n\n';
+      outputClients.forEach(client => { try { client.write(ssePacket); } catch (error) {} });
+    } catch (error) {}
+  }
 
   function findPortalFile() {
     const candidates = [
@@ -292,9 +135,28 @@ require('http').createServer = function(requestListener) {
   setInterval(cleanupExpiredPilots, 2500);
 
   function processSlavePacket(pkt, broadcastFn) {
+    // BIBLE_SERVER_SLAVE_PACKET_IDEMPOTENCY_V1
+    // A single click may be retried or arrive through both supported transports.
+    // De-duplicate only identical packet IDs; separate rapid clicks remain valid.
+    const now = Date.now();
+    const packetId = pkt && typeof pkt.packetId === 'string' ? pkt.packetId : '';
+    if (packetId) {
+      const seenPackets = global.__processedSlavePacketIds ||
+        (global.__processedSlavePacketIds = new Map());
+      const previousAt = seenPackets.get(packetId);
+      if (previousAt && now - previousAt < 60000) {
+        return { locked: false, duplicate: true, pilots: global.__activeSlotPilots };
+      }
+      seenPackets.set(packetId, now);
+      if (seenPackets.size > 512) {
+        for (const [seenId, seenAt] of seenPackets) {
+          if (now - seenAt > 60000 || seenPackets.size > 384) seenPackets.delete(seenId);
+          if (seenPackets.size <= 384) break;
+        }
+      }
+    }
     cleanupExpiredPilots();
     const sIdx = parseInt(pkt.slotIndex, 10);
-    const now = Date.now();
 
     if (!isNaN(sIdx) && sIdx >= 0 && sIdx <= 3 && pkt.operatorName) {
       const existing = global.__activeSlotPilots[sIdx];
@@ -422,6 +284,7 @@ require('http').createServer = function(requestListener) {
           const pkt = JSON.parse(body || '{}');
           if (pkt.type === 'OPERATOR_STATE_SYNC') {
             global.__latestOperatorState = pkt.state || {};
+            relayOperatorState(global.__latestOperatorState);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -479,9 +342,15 @@ require('http').createServer = function(requestListener) {
                 processSlavePacket(parsed, global.__wsBroadcastAll);
               } else if (parsed && (parsed.slots || parsed.words || parsed.reference)) {
                 global.__latestOperatorState = parsed;
+                relayOperatorState(parsed);
               }
             } catch (e) {}
           });
+          setTimeout(() => {
+            if (clientSocket.readyState === 1 && global.__latestOperatorState && Array.isArray(global.__latestOperatorState.slots)) {
+              try { clientSocket.send(JSON.stringify(global.__latestOperatorState)); } catch (error) {}
+            }
+          }, 0);
         }
         return origEmit.apply(this, [event, ...args]);
       };
