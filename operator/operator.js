@@ -29,6 +29,57 @@ const slots = [
   { transId: '001', versionName: 'ANG DATING BIBLIA', bookIndex: 0, chapter: '1', verse: '4', words: [], highlighted: new Set() }
 ];
 
+// SLOT IDENTITY IS PERMANENT (0..3). This array controls presentation order only.
+const SLOT_DISPLAY_ORDER_STORAGE_KEY = 'bible_slot_display_order_v1';
+function normalizeSlotDisplayOrder(value) {
+  const source = Array.isArray(value) ? value : [];
+  const result = [];
+  source.forEach(raw => {
+    const id = Number(raw);
+    if (Number.isInteger(id) && id >= 0 && id < 4 && !result.includes(id)) result.push(id);
+  });
+  for (let id = 0; id < 4; id++) if (!result.includes(id)) result.push(id);
+  return result;
+}
+function readSlotDisplayOrder() {
+  try { return normalizeSlotDisplayOrder(JSON.parse(localStorage.getItem(SLOT_DISPLAY_ORDER_STORAGE_KEY) || '[]')); }
+  catch (error) { return [0, 1, 2, 3]; }
+}
+let slotDisplayOrder = readSlotDisplayOrder();
+let draggedCardSlot = null;
+function isSlotVisibleOnOutput(slotId) {
+  return slotDisplayOrder.slice(0, outputDisplayMode).includes(slotId);
+}
+function saveSlotDisplayOrder() {
+  try { localStorage.setItem(SLOT_DISPLAY_ORDER_STORAGE_KEY, JSON.stringify(slotDisplayOrder)); } catch (error) {}
+}
+function applySlotDisplayOrder() {
+  slotDisplayOrder = normalizeSlotDisplayOrder(slotDisplayOrder);
+  const grid = document.getElementById('workspaceGrid');
+  if (grid) {
+    const cardsById = new Map();
+    Array.from(grid.querySelectorAll(':scope > .slot-card')).forEach(card => {
+      const id = Number.parseInt(card.dataset.slot, 10);
+      if (Number.isInteger(id) && id >= 0 && id < 4) cardsById.set(id, card);
+    });
+    slotDisplayOrder.forEach(id => {
+      const card = cardsById.get(id);
+      if (card) grid.appendChild(card);
+    });
+  }
+  const fullPill = document.querySelector('.mode-pill[data-mode="1"]');
+  if (fullPill) fullPill.textContent = '1 Full (Slot ' + (slotDisplayOrder[0] + 1) + ' Live)';
+  updateOutputLiveBadges();
+  updateWorkspaceUI();
+}
+function resetSlotDisplayOrder() {
+  slotDisplayOrder = [0, 1, 2, 3];
+  saveSlotDisplayOrder();
+  applySlotDisplayOrder();
+  syncState();
+}
+
+
 const DEFAULT_ARIAL = 'Arial, Helvetica, sans-serif';
 const VERSE_LENGTH_RANGES = Object.freeze([
   { min: 1, max: 50 }, { min: 51, max: 100 }, { min: 101, max: 150 },
@@ -269,6 +320,10 @@ syncSharedTypographySettingsToLayoutState();
 // Server-memory hydration happens after this script initializes on a new device.
 // Reload the per-mode values then, and rebroadcast once the workspace is ready.
 window.addEventListener('bbl-live-storage-hydrated', () => {
+  // Restore the server-synced presentation order after shared localStorage hydrates.
+  slotDisplayOrder = readSlotDisplayOrder();
+  applySlotDisplayOrder();
+
   // Upgrade old factory defaults once, but preserve values that the operator
   // had deliberately customized away from the old defaults.
   const defaultsVersion = '2026-11-12-bible-font-defaults-v1';
@@ -313,6 +368,17 @@ window.addEventListener('bbl-live-storage-hydrated', () => {
 
   // Re-read settings only after server memory has hydrated, avoiding old
   // browser defaults overwriting the shared session.
+  // One-time migration: the previous factory default was enabled. Apply the
+  // Apply the OFF-by-default value only when no Verse Transition preference exists.
+  // An existing explicit ON/OFF choice restored from server memory is preserved.
+  const verseTransitionDefaultVersion = '2026-12-02-verse-transition-disabled-default-v1';
+  if (localStorage.getItem('bible_verse_transition_default_version') !== verseTransitionDefaultVersion) {
+    if (localStorage.getItem('bible_anim_enabled') === null) {
+      localStorage.setItem('bible_anim_enabled', 'false');
+    }
+    localStorage.setItem('bible_verse_transition_default_version', verseTransitionDefaultVersion);
+  }
+  window.customAnimSettings = readCustomAnimSettingsFromStorage();
   window.customOutputFonts = {
     ref: localStorage.getItem('bible_font_ref') || DEFAULT_ARIAL,
     refBold: localStorage.getItem('bible_font_ref_bold') !== 'false',
@@ -360,14 +426,18 @@ window.addEventListener('bbl-live-storage-hydrated', () => {
   if (window._workspaceBooted) syncState();
 });
 
-window.customAnimSettings = {
-  enabled: localStorage.getItem('bible_anim_enabled') !== 'false',
-  style: localStorage.getItem('bible_anim_style') || 'fadeSlide',
-  duration: parseFloat(localStorage.getItem('bible_anim_duration') || '0.55'),
-  highlightAnimEnabled: localStorage.getItem('bible_high_anim_enabled') !== 'false',
-  highlightDuration: parseFloat(localStorage.getItem('bible_high_anim_duration') || '0.35'),
-  highlightOpacity: parseFloat(localStorage.getItem('bible_high_opacity') || '0.50')
-};
+function readCustomAnimSettingsFromStorage() {
+  return {
+    // Verse transition is OFF by default; an explicit saved 'true' enables it.
+    enabled: localStorage.getItem('bible_anim_enabled') === 'true',
+    style: localStorage.getItem('bible_anim_style') || 'fadeSlide',
+    duration: parseFloat(localStorage.getItem('bible_anim_duration') || '0.55'),
+    highlightAnimEnabled: localStorage.getItem('bible_high_anim_enabled') !== 'false',
+    highlightDuration: parseFloat(localStorage.getItem('bible_high_anim_duration') || '0.35'),
+    highlightOpacity: parseFloat(localStorage.getItem('bible_high_opacity') || '0.50')
+  };
+}
+window.customAnimSettings = readCustomAnimSettingsFromStorage();
 
 async function ensureTranslationLoaded(transId) {
   if (translationsCache[transId]) return translationsCache[transId];
@@ -408,8 +478,44 @@ function syncState(forcePreviewAnim, options) {
     highlighted: Array.from(s.highlighted)
   }));
 
+  // BIBLE_OUTPUT_SLOT_REVISION_ANIMATION_V2: track verse changes independently for each permanent slot.
+  // The first sync establishes a baseline; later changes increment only the
+  // revision belonging to the slot whose verse identity actually changed.
+  const __slotVerseKeys = serializedSlots.map(slot => [
+    String(slot.transId || '001'),
+    String(slot.reference || ''),
+    String(slot.version || ''),
+    Array.isArray(slot.words) ? slot.words.join(' ') : ''
+  ].join('|'));
+  let __slotRevisionState = window.__bibleOutputSlotRevisionState;
+  if (!__slotRevisionState || !Array.isArray(__slotRevisionState.keys) || !Array.isArray(__slotRevisionState.revisions)) {
+    __slotRevisionState = {
+      keys: __slotVerseKeys.slice(),
+      revisions: __slotVerseKeys.map(() => 0)
+    };
+  } else {
+    for (let i = 0; i < __slotVerseKeys.length; i++) {
+      if (__slotRevisionState.keys[i] !== __slotVerseKeys[i]) {
+        __slotRevisionState.revisions[i] = (Number(__slotRevisionState.revisions[i]) || 0) + 1;
+      }
+    }
+    __slotRevisionState.keys = __slotVerseKeys.slice();
+    __slotRevisionState.revisions = __slotVerseKeys.map((_, i) => Number(__slotRevisionState.revisions[i]) || 0);
+  }
+  window.__bibleOutputSlotRevisionState = __slotRevisionState;
+  const __outputStateRevision = Math.max(
+    (Number(window.__bibleOutputStateRevision) || 0) + 1,
+    Date.now() * 1000
+  );
+  window.__bibleOutputStateRevision = __outputStateRevision;
+
   const payload = {
+    __outputStateRevision,
+    __slotVerseRevisions: __slotRevisionState.revisions.slice(),
+    __forcePreviewSlotIndex: forcePreviewAnim ? activeSlotIndex : null,
     displayMode: outputDisplayMode,
+    // Canonical slots stay in Slot 1..4 order. Only this mapping changes on drag.
+    displayOrder: slotDisplayOrder.slice(),
     slots: serializedSlots,
     allSlots: serializedSlots,
     reference: serializedSlots[0].reference,
@@ -438,6 +544,21 @@ function syncState(forcePreviewAnim, options) {
     }
   };
 
+  // BIBLE_SLOT_OPERATOR_NAV_SOURCE_V1: tag only navigation relayed by a Slot Operator.
+  // The marker travels with this one syncState payload and never affects local Main Operator buttons.
+  const __slotOperatorNav = window.__bibleSlotOperatorNavigation;
+  if (__slotOperatorNav && Number.isInteger(Number(__slotOperatorNav.slotIndex))) {
+    payload.__navigationSource = 'slotoperator';
+    payload.__navigationSlotIndex = Number(__slotOperatorNav.slotIndex);
+    payload.__navigationAction = String(__slotOperatorNav.action || '');
+  }
+
+    // Distinguish a genuine new syncState() from the same payload mirrored by
+  // WebSocket, BroadcastChannel, localStorage and SSE. This lets dedupe ignore
+  // transport duplicates without suppressing a quick return to the same verse.
+  window.__bibleOperatorRevisionSeq = (window.__bibleOperatorRevisionSeq || 0) + 1;
+  payload.__stateRevision = Date.now().toString(36) + '-' + window.__bibleOperatorRevisionSeq.toString(36);
+
   // Keep the Operator's four 16:9 monitor previews in sync when preview-affecting
   // content/settings change. A display-mode-only change must NOT re-fit all four
   // canvases: fitOperatorMonitorVerseText() performs repeated layout measurements
@@ -448,6 +569,17 @@ function syncState(forcePreviewAnim, options) {
   if (window.liveOperatorSocket && window.liveOperatorSocket.readyState === 1) {
     try { window.liveOperatorSocket.send(JSON.stringify(payload)); } catch(e) {}
   }
+
+  // Keep the server's authoritative snapshot in sync for Slot Operators on
+  // other devices. WebSocket state capture remains as a secondary path.
+  if (window.__bibleOperatorStateSyncTimer) clearTimeout(window.__bibleOperatorStateSyncTimer);
+  window.__bibleOperatorStateSyncTimer = setTimeout(() => {
+    fetch('/api/slave-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'OPERATOR_STATE_SYNC', state: payload })
+    }).catch(() => {});
+  }, 60);
 
   // 2. Reuse one BroadcastChannel instead of allocating a new channel for
   // every update. This avoids accumulating open channels during live operation.
@@ -463,6 +595,26 @@ function syncState(forcePreviewAnim, options) {
   // 3. LocalStorage
   try {
     localStorage.setItem('bible_live_payload', JSON.stringify(payload));
+
+    // BIBLE_BROADCAST_WEBSOCKET_MEMORY_V1: one compact, overwrite-only snapshot.
+    // Slot array indexes are permanent Slot IDs (0-3), not current screen positions.
+    const lastOpenSlotsSnapshot = {
+      version: 1,
+      slots: serializedSlots.slice(0, 4).map((slot, slotIndex) => ({
+        slotIndex,
+        transId: slot.transId,
+        bookIndex: slot.bookIndex,
+        chapter: slot.chapter,
+        verse: slot.verse,
+        versionName: slot.version,
+        reference: slot.reference
+      }))
+    };
+    const lastOpenSlotsJSON = JSON.stringify(lastOpenSlotsSnapshot);
+    if (localStorage.getItem('bible_last_open_slots') !== lastOpenSlotsJSON) {
+      localStorage.setItem('bible_last_open_slots', lastOpenSlotsJSON);
+    }
+
     localStorage.setItem('bible_live_timestamp', String(Date.now()));
   } catch(e) {}
 }
@@ -524,7 +676,7 @@ function updateSlotHeaderMeta(slotIdx) {
 
   if (titleEl) titleEl.textContent = 'Slot ' + (slotIdx + 1) + ': ' + (s.reference || 'GENESIS 1:1');
 
-  const isLiveOnOutput = slotIdx < outputDisplayMode;
+  const isLiveOnOutput = isSlotVisibleOnOutput(slotIdx);
   if (badgeEl) {
     badgeEl.className = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     badgeEl.textContent = isLiveOnOutput ? '● LIVE' : '● STAGING';
@@ -553,7 +705,7 @@ function updateOutputLiveBadges() {
   for (let i = 0; i < 4; i++) {
     const badgeEl = document.getElementById('slotBadge' + i);
     if (!badgeEl) continue;
-    const isLiveOnOutput = i < outputDisplayMode;
+    const isLiveOnOutput = isSlotVisibleOnOutput(i);
     const nextClass = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     const nextText = isLiveOnOutput ? '● LIVE' : '● STAGING';
     if (badgeEl.className !== nextClass) badgeEl.className = nextClass;
@@ -1013,36 +1165,52 @@ document.addEventListener('mouseup', () => {
   dragStartWordIdx = null;
 });
 
-// SLOT CARD CLICK & DRAG TO SWAP
+// SLOT CARD DRAG: swap display positions only. Never exchange slots[] data.
 document.querySelectorAll('.slot-card').forEach(card => {
-  const idx = parseInt(card.dataset.slot, 10);
-  card.addEventListener('click', () => focusSlot(idx));
+  const slotId = Number.parseInt(card.dataset.slot, 10); // permanent identity
+  card.addEventListener('click', () => focusSlot(slotId));
 
   card.addEventListener('dragstart', (e) => {
-    draggedCardSlot = idx;
+    draggedCardSlot = slotId;
     e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', String(slotId)); } catch (error) {}
+  });
+  card.addEventListener('dragend', () => {
+    draggedCardSlot = null;
+    document.querySelectorAll('.slot-card.drag-over').forEach(el => el.classList.remove('drag-over'));
   });
   card.addEventListener('dragover', (e) => {
     e.preventDefault();
-    card.classList.add('drag-over');
+    if (draggedCardSlot !== null && draggedCardSlot !== slotId) card.classList.add('drag-over');
   });
   card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
   card.addEventListener('drop', (e) => {
     e.preventDefault();
     card.classList.remove('drag-over');
-    if (draggedCardSlot === null || draggedCardSlot === idx) return;
-
-    const temp = { ...slots[draggedCardSlot], highlighted: new Set(slots[draggedCardSlot].highlighted) };
-    slots[draggedCardSlot] = { ...slots[idx], highlighted: new Set(slots[idx].highlighted) };
-    slots[idx] = temp;
-
-    renderSlotCanvas(draggedCardSlot);
-    renderSlotCanvas(idx);
-    focusSlot(idx);
-    syncState();
+    const fromId = draggedCardSlot;
     draggedCardSlot = null;
+    if (fromId === null || fromId === slotId) return;
+
+    const fromPosition = slotDisplayOrder.indexOf(fromId);
+    const toPosition = slotDisplayOrder.indexOf(slotId);
+    if (fromPosition < 0 || toPosition < 0) return;
+
+    // Same swap gesture as before, but only the order map is changed.
+    const temp = slotDisplayOrder[fromPosition];
+    slotDisplayOrder[fromPosition] = slotDisplayOrder[toPosition];
+    slotDisplayOrder[toPosition] = temp;
+    saveSlotDisplayOrder();
+    applySlotDisplayOrder();
+    // Keep keyboard/navigation focus tied to the permanent slot identity.
+    focusSlot(fromId);
+    syncState();
   });
 });
+
+// Reset visual arrangement without clearing verses, histories or highlights.
+const resetSlotOrderButton = document.getElementById('resetSlotOrderBtn');
+if (resetSlotOrderButton) resetSlotOrderButton.addEventListener('click', resetSlotDisplayOrder);
+applySlotDisplayOrder();
 
 // MINI PREV / NEXT BUTTONS
 document.querySelectorAll('.mini-nav-btn').forEach(btn => {
@@ -2241,6 +2409,36 @@ function doKeywordSearch() {
 
 // INITIALIZATION
 async function initWorkspace() {
+  // Read the server's current session snapshot before the normal startup sync
+  // can overwrite it with the default Genesis 1:1-4 slot positions.
+  let restoredSlots = null;
+  try {
+    const sessionResponse = await fetch('/api/live-session', { cache: 'no-store' });
+    if (sessionResponse.ok) {
+      const session = await sessionResponse.json();
+      const backup = session && session.localStorageBackup ? session.localStorageBackup : {};
+      const compactRaw = backup.bible_last_open_slots;
+      if (typeof compactRaw === 'string' && compactRaw) {
+        try {
+          const compact = JSON.parse(compactRaw);
+          if (compact && Array.isArray(compact.slots)) restoredSlots = compact.slots;
+        } catch (error) {}
+      }
+
+      // Upgrade path: older sessions saved bible_live_payload before the compact
+      // slot snapshot existed. Use that payload once, then the compact key is saved.
+      if (!restoredSlots && typeof backup.bible_live_payload === 'string') {
+        try {
+          const previousPayload = JSON.parse(backup.bible_live_payload);
+          const oldSlots = previousPayload.allSlots || previousPayload.slots;
+          if (Array.isArray(oldSlots)) restoredSlots = oldSlots;
+        } catch (error) {}
+      }
+    }
+  } catch (error) {
+    console.warn('Last-open verse memory is unavailable; using default slots.', error);
+  }
+
   try {
     const res = await fetch('../data/translations-manifest.json');
     translationsMetaList = await res.json();
@@ -2250,14 +2448,35 @@ async function initWorkspace() {
 
   const defaultId = translationsMetaList[0]?.id || '001';
   const defaultName = translationsMetaList[0]?.name || 'ANG DATING BIBLIA';
+  const validTranslationIds = new Set(translationsMetaList.map(item => String(item.id)));
+  const translationsToLoad = new Set([String(defaultId)]);
 
-  await ensureTranslationLoaded(defaultId);
+  if (Array.isArray(restoredSlots)) {
+    restoredSlots.slice(0, 4).forEach(saved => {
+      const savedId = saved && saved.transId ? String(saved.transId) : String(defaultId);
+      if (validTranslationIds.has(savedId)) translationsToLoad.add(savedId);
+    });
+  }
+
+  // Load required translations before restoring any slot cursor.
+  await Promise.all(Array.from(translationsToLoad).map(id => ensureTranslationLoaded(id)));
 
   for (let i = 0; i < 4; i++) {
-    slots[i].transId = defaultId;
-    slots[i].versionName = defaultName;
+    const saved = Array.isArray(restoredSlots) ? (restoredSlots[i] || null) : null;
+    const savedId = saved && saved.transId ? String(saved.transId) : String(defaultId);
+    const transId = validTranslationIds.has(savedId) ? savedId : String(defaultId);
+    const translationMeta = translationsMetaList.find(item => String(item.id) === transId);
+
+    slots[i].transId = transId;
+    slots[i].versionName = (saved && (saved.versionName || saved.version)) || translationMeta?.name || defaultName;
+
+    const savedBookIndex = saved ? Number(saved.bookIndex) : 0;
+    slots[i].bookIndex = Number.isInteger(savedBookIndex) && savedBookIndex >= 0 ? savedBookIndex : 0;
+    slots[i].chapter = saved && saved.chapter ? String(saved.chapter) : '1';
+    slots[i].verse = saved && saved.verse ? String(saved.verse) : '1';
     loadSlotVerseData(i, false);
   }
+
   updateWorkspaceUI();
   syncState();
   window._workspaceBooted = true;
@@ -2275,6 +2494,14 @@ function initOperatorSocket() {
   window.liveOperatorSocket.onopen = () => {
     console.log('✓ Operator connected to WebSocket Server');
     syncState();
+  };
+  window.liveOperatorSocket.onmessage = (event) => {
+    try {
+      const message = JSON.parse(event.data);
+      if (typeof window.__bibleHandleSlaveHubSocketMessage === 'function') {
+        window.__bibleHandleSlaveHubSocketMessage(message);
+      }
+    } catch (error) {}
   };
   window.liveOperatorSocket.onclose = () => setTimeout(initOperatorSocket, 1500);
 }
@@ -2543,6 +2770,20 @@ initOperatorSocket();
     }
   }
 
+  // BIBLE_SLOT_OPERATOR_NAV_EXEC_V1: make the source marker available only
+  // while the existing navigation function synchronously calls syncState().
+  function runSlotOperatorNavigation(action, slotIndex) {
+    const previous = window.__bibleSlotOperatorNavigation || null;
+    window.__bibleSlotOperatorNavigation = { slotIndex: Number(slotIndex), action };
+    try {
+      if (action === 'NEXT_VERSE') goToNextVerse(slotIndex);
+      else if (action === 'PREV_VERSE') goToPrevVerse(slotIndex);
+    } finally {
+      if (previous) window.__bibleSlotOperatorNavigation = previous;
+      else delete window.__bibleSlotOperatorNavigation;
+    }
+  }
+
   async function executeSlaveCommand(packet) {
     if (!packet) return;
     if (packet.actionId && packet.actionId <= lastProcessedActionId) return;
@@ -2573,9 +2814,9 @@ initOperatorSocket();
     if (packet.action === 'QUERY_VERSE' && packet.query) {
       parseAndLoadVerse(packet.query, sIdx);
     } else if (packet.action === 'NEXT_VERSE') {
-      goToNextVerse(sIdx);
+      runSlotOperatorNavigation('NEXT_VERSE', sIdx);
     } else if (packet.action === 'PREV_VERSE') {
-      goToPrevVerse(sIdx);
+      runSlotOperatorNavigation('PREV_VERSE', sIdx);
     } else if (packet.action === 'CHANGE_TRANS' && packet.transId) {
       await ensureTranslationLoaded(packet.transId);
       slots[sIdx].transId = packet.transId;
@@ -2599,7 +2840,28 @@ initOperatorSocket();
     }
   }
 
-  // Poll /api/pilots every 600ms para kahit anong browser o Electron window ay laging kita ang Pilots & Actions
+  // BIBLE_BROADCAST_WEBSOCKET_MEMORY_V1: execute WebSocket-pushed commands now.
+  // The existing /api/pilots queue poll remains the recovery path after reconnects.
+  window.__bibleHandleSlaveHubSocketMessage = function(message) {
+    if (!message || message.type !== 'PILOT_LOCK_STATE') return;
+    if (message.pilots) {
+      const now = Date.now();
+      for (let i = 0; i < 4; i++) {
+        const pilot = message.pilots[i];
+        if (pilot && (now - pilot.lastSeen < 12000)) {
+          connectedPilots[i] = { name: pilot.name, lastSeen: pilot.lastSeen };
+        } else {
+          connectedPilots[i] = null;
+        }
+      }
+      renderPilotBadges();
+    }
+    if (message.packet) {
+      executeSlaveCommand(message.packet).catch(() => {});
+    }
+  };
+
+  // Poll /api/pilots every 600ms para may recovery path pa rin kapag naputol ang WebSocket.
   async function pollPilotsAndQueue() {
     try {
       let baseUrl = '';
