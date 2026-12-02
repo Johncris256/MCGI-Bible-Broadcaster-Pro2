@@ -559,6 +559,10 @@ function syncState(forcePreviewAnim, options) {
   window.__bibleOperatorRevisionSeq = (window.__bibleOperatorRevisionSeq || 0) + 1;
   payload.__stateRevision = Date.now().toString(36) + '-' + window.__bibleOperatorRevisionSeq.toString(36);
 
+  // Retain the latest complete state for the low-frequency server heartbeat.
+  // This reference is refreshed only by real Operator state changes.
+  window.__bibleLastOutputStatePayload = payload;
+
   // Keep the Operator's four 16:9 monitor previews in sync when preview-affecting
   // content/settings change. A display-mode-only change must NOT re-fit all four
   // canvases: fitOperatorMonitorVerseText() performs repeated layout measurements
@@ -2506,6 +2510,38 @@ function initOperatorSocket() {
   window.liveOperatorSocket.onclose = () => setTimeout(initOperatorSocket, 1500);
 }
 initOperatorSocket();
+
+// BBL_OPERATOR_OUTPUT_STATE_HEARTBEAT_V1
+(function installOperatorOutputStateHeartbeat() {
+  const HEARTBEAT_INTERVAL_MS = 5000;
+  let requestInFlight = false;
+
+  async function sendOutputStateHeartbeat() {
+    const state = window.__bibleLastOutputStatePayload;
+    if (requestInFlight || !state || !Array.isArray(state.slots)) return;
+    const mode = Number(state.displayMode);
+    if (!Number.isInteger(mode) || mode < 1 || mode > 4) return;
+
+    requestInFlight = true;
+    try {
+      await fetch('/api/slave-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'OPERATOR_STATE_HEARTBEAT', state })
+      });
+    } catch (error) {
+      // The regular Operator sync and WebSocket reconnect remain the recovery paths.
+    } finally {
+      requestInFlight = false;
+    }
+  }
+
+  // A first heartbeat helps a newly restarted Render instance repopulate its
+  // in-memory snapshot; subsequent heartbeats refresh it without broadcasting
+  // unchanged states to viewers.
+  setTimeout(sendOutputStateHeartbeat, 1200);
+  setInterval(sendOutputStateHeartbeat, HEARTBEAT_INTERVAL_MS);
+})();
 
 
 // SAFE_OPERATOR_GUARD: suppress only rapid duplicate clicks on the SAME
