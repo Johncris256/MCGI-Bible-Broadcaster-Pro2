@@ -1,3 +1,4 @@
+/* BIBLE_SLOT_OPERATOR_OUTPUT_ANIMATION_V1 */
 let lastReceivedData = null;
 const DEFAULT_LENGTH_FONT_SIZES = [100, 88, 88, 79, 74, 70, 67, 66, 60, 58, 58, 27, 27, 24];
 const VERSE_LENGTH_RANGES = [
@@ -21,7 +22,15 @@ function readClampedFloat(value, fallback, min, max, decimals = 2) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Number(Math.min(max, Math.max(min, parsed)).toFixed(decimals)) : fallback;
 }
-const ALL_ANIM_CLASSES = ['anim-fade-slide', 'anim-page-flip-next', 'anim-page-flip-prev', 'anim-vertical-flip', 'anim-zoom-in'];
+const ALL_ANIM_CLASSES = ['anim-fade-slide', 'anim-fade-only', 'anim-page-flip-next', 'anim-page-flip-prev', 'anim-vertical-flip', 'anim-zoom-in'];
+
+function ensureFadeOnlyAnimationStyle() {
+  if (document.getElementById('output-one-full-fade-only-style')) return;
+  const style = document.createElement('style');
+  style.id = 'output-one-full-fade-only-style';
+  style.textContent = `@keyframes outputOneFullFadeOnly { from { opacity: 0; } to { opacity: 1; } }\n.anim-fade-only { animation: outputOneFullFadeOnly var(--verse-anim-duration) ease-out forwards; }`;
+  document.head.appendChild(style);
+}
 
 function applyAnimationVariables(anim) {
   const a = anim || {};
@@ -34,7 +43,7 @@ function applyAnimationVariables(anim) {
   document.documentElement.style.setProperty('--highlight-bg-color', `rgba(250, 204, 21, ${highOp})`);
 }
 
-function triggerVerseAnimation(container, anim, direction) {
+function triggerVerseAnimation(container, anim, direction, displayMode) {
   // Layout-mode transitions animate the complete 16:9 canvas. Suppress the
   // separate verse-content entrance animation during that same transition.
   if (window.__bibleLayoutTransitionInProgress) return;
@@ -42,6 +51,11 @@ function triggerVerseAnimation(container, anim, direction) {
   const a = anim || {};
   if (a.enabled === false) return;
   void container.offsetWidth;
+  if (Number(displayMode) === 1) {
+    ensureFadeOnlyAnimationStyle();
+    container.classList.add('anim-fade-only');
+    return;
+  }
   const styleType = a.style || 'fadeSlide';
   if (styleType === 'pageFlip') {
     container.classList.add(direction === 'prev' ? 'anim-page-flip-prev' : 'anim-page-flip-next');
@@ -447,19 +461,23 @@ function getOutputVerseBoxBlendTargets(stage) {
     box && box.classList && box.classList.contains('render-box')
   );
 
-  liveBoxes.forEach((box, index) => {
-    // Store the index on the element so the transition engine's cloned ghost
-    // retains the same identity while it travels out of or into the layout.
-    box.dataset.slotBox = String(index);
-    targets.set(index, box);
+  liveBoxes.forEach((box, position) => {
+    // Keep the visual position for legacy ghost geometry, but key blend layers
+    // by permanent Slot ID so an entering tile never borrows another slot's tint.
+    box.dataset.slotBox = String(position);
+    const rawId = box.dataset.slotId !== undefined ? box.dataset.slotId : position;
+    const slotId = Number.parseInt(rawId, 10);
+    if (Number.isInteger(slotId) && slotId >= 0 && slotId < 4) targets.set(slotId, box);
   });
 
-  // During FLIP transitions the visual tile may be a fixed ghost clone rather
-  // than the live canvas. Prefer that clone so the blend stays attached to the
-  // tile throughout 1->2, 2->1, and the other entering/exiting transitions.
+  // During FLIP transitions the visual tile may be a fixed ghost clone. It
+  // keeps the same permanent Slot ID as the source canvas while it exits.
   document.querySelectorAll('[data-layout-exit-ghost][data-slot-box]').forEach(ghost => {
-    const index = Number.parseInt(ghost.getAttribute('data-slot-box'), 10);
-    if (Number.isInteger(index) && index >= 0) targets.set(index, ghost);
+    const rawId = ghost.getAttribute('data-slot-id') !== null
+      ? ghost.getAttribute('data-slot-id')
+      : ghost.getAttribute('data-slot-box');
+    const slotId = Number.parseInt(rawId, 10);
+    if (Number.isInteger(slotId) && slotId >= 0 && slotId < 4) targets.set(slotId, ghost);
   });
 
   return targets;
@@ -540,7 +558,12 @@ function syncOutputVerseBoxBlendOverlayPositions(appearance) {
 function scheduleOutputVerseBoxBlendOverlaySync(appearance) {
   outputVerseBoxBlendLatestAppearance = appearance;
   const now = (window.performance && performance.now) ? performance.now() : Date.now();
-  const refreshWindow = window.__bibleLayoutTransitionInProgress ? 760 : 260;
+  // BIBLE_OUTPUT_BLEND_OVERLAY_TRANSITION_WINDOW_V1
+  // The non-FLIP layout morph in Output.html lasts 400ms. Keep the external
+  // blend-fill overlay tracking the canvas for the full CSS transition plus
+  // a small safety margin; the previous 260ms window stopped too early on
+  // 3-Split/4-Grid -> 1-Full, making the fill appear detached from its gold frame.
+  const refreshWindow = window.__bibleLayoutTransitionInProgress ? 760 : 620;
   outputVerseBoxBlendSyncUntil = Math.max(outputVerseBoxBlendSyncUntil, now + refreshWindow);
   if (outputVerseBoxBlendSyncFrame !== null) return;
 
@@ -581,8 +604,47 @@ window.addEventListener('resize', () => {
   syncOutputVerseBoxBlendOverlays(data && data.settings ? data.settings : {});
 }, { passive: true });
 
+/* BIBLE_OUTPUT_DUPLICATE_RENDER_GUARD_V1 */
+const __bibleRecentOutputPayloads = new Map();
+
 function renderOutputState(data) {
-  if (!data) return;
+  // BIBLE_OUTPUT_REJECT_NON_DISPLAY_PACKETS_BEFORE_MODE_V1: only complete Bible display payloads may touch the Output DOM.
+  if (!data || typeof data !== 'object') return;
+  const __displaySlots = Array.isArray(data.slots) ? data.slots : data.allSlots;
+  if (!Array.isArray(__displaySlots) || __displaySlots.length === 0) return;
+  const __displayMode = Number(data.displayMode);
+  if (!Number.isInteger(__displayMode) || __displayMode < 1 || __displayMode > 4) return;
+  // BIBLE_OUTPUT_IGNORE_SLAVE_CONTROL_PACKETS_V1: never let server control messages clear/rebuild Output canvases.
+  if (!data || (!Array.isArray(data.slots) && !Array.isArray(data.allSlots))) return;
+
+  // Prefer the per-sync revision ID. A user can navigate back to the same verse
+  // within a second and it must render; only mirror copies of one revision skip.
+  let payloadSignature = '';
+  try { payloadSignature = JSON.stringify(data); } catch (error) {}
+  const revision = (typeof data.__stateRevision === 'string' && data.__stateRevision)
+    ? 'revision:' + data.__stateRevision
+    : (payloadSignature ? 'payload:' + payloadSignature : '');
+  if (revision) {
+    const now = Date.now();
+    const lastSeenAt = __bibleRecentOutputPayloads.get(revision);
+    if (lastSeenAt && now - lastSeenAt < 1200) return;
+    __bibleRecentOutputPayloads.set(revision, now);
+    if (__bibleRecentOutputPayloads.size > 24) {
+      for (const [signature, seenAt] of __bibleRecentOutputPayloads) {
+        if (now - seenAt > 2000 || __bibleRecentOutputPayloads.size > 24) {
+          __bibleRecentOutputPayloads.delete(signature);
+        }
+      }
+    }
+  }
+
+  // BIBLE_OUTPUT_MONOTONIC_REVISION_GUARD_V1
+  const __incomingOutputRevision = Number(data.__outputStateRevision);
+  if (Number.isFinite(__incomingOutputRevision) && __incomingOutputRevision > 0) {
+    const __lastOutputRevision = Number(window.__bibleOutputLastRenderedRevision) || 0;
+    if (__incomingOutputRevision <= __lastOutputRevision) return;
+    window.__bibleOutputLastRenderedRevision = __incomingOutputRevision;
+  }
   lastReceivedData = data;
 
   const backgroundValue = (typeof data.bg === 'string' && data.bg)
@@ -629,12 +691,41 @@ function renderOutputState(data) {
   fitOutputStageTo16x9(stage, outerMargin, displayMode);
   applyModeFramingAdjustment(stage, displayMode, s.modeAdjustments);
 
-  const slotsList = Array.isArray(data.slots) && data.slots.length > 0
-    ? data.slots.slice(0, displayMode)
-    : [];
+  // slots[] is canonical Slot 1..4 data. displayOrder only selects the
+  // physical screen position for each permanent slot identity.
+  const canonicalSlots = Array.isArray(data.slots) && data.slots.length > 0
+    ? data.slots
+    : (Array.isArray(data.allSlots) ? data.allSlots : []);
+  const normalizedOrder = [];
+  const requestedOrder = Array.isArray(data.displayOrder) ? data.displayOrder : [];
+  requestedOrder.forEach(rawId => {
+    const id = Number(rawId);
+    if (Number.isInteger(id) && id >= 0 && id < Math.min(4, canonicalSlots.length) && !normalizedOrder.includes(id)) {
+      normalizedOrder.push(id);
+    }
+  });
+  for (let id = 0; id < Math.min(4, canonicalSlots.length); id++) {
+    if (!normalizedOrder.includes(id)) normalizedOrder.push(id);
+  }
+  const slotsList = normalizedOrder.slice(0, displayMode).map(slotId => ({
+    slotId,
+    slotData: canonicalSlots[slotId]
+  }));
 
-  while (stage.children.length > slotsList.length) stage.removeChild(stage.lastChild);
-  while (stage.children.length < slotsList.length) {
+  // Reuse each existing render-box by permanent Slot ID. Moving the DOM node
+  // preserves its whole canvas and makes Output/highlight state follow the slot.
+  const existingBoxes = Array.from(stage.children).filter(box =>
+    box && box.classList && box.classList.contains('render-box')
+  );
+  const boxesBySlotId = new Map();
+  existingBoxes.forEach((box, fallbackPosition) => {
+    const rawId = box.dataset.slotId !== undefined ? box.dataset.slotId : box.dataset.slotBox;
+    let slotId = Number.parseInt(rawId, 10);
+    if (!Number.isInteger(slotId) || slotId < 0 || slotId > 3) slotId = fallbackPosition;
+    if (slotId >= 0 && slotId < 4 && !boxesBySlotId.has(slotId)) boxesBySlotId.set(slotId, box);
+  });
+
+  function createOutputRenderBox() {
     const box = document.createElement('div');
     box.className = 'render-box';
     box.innerHTML = `
@@ -652,12 +743,17 @@ function renderOutputState(data) {
         </div>
       </div>
     `;
-    stage.appendChild(box);
+    return box;
   }
 
-  slotsList.forEach((slotData, sIdx) => {
-    const boxEl = stage.children[sIdx];
-    boxEl.dataset.slotBox = String(sIdx);
+  const retainedBoxes = new Set();
+  slotsList.forEach(({ slotId, slotData }, sIdx) => {
+    let boxEl = boxesBySlotId.get(slotId);
+    if (!boxEl) boxEl = createOutputRenderBox();
+    boxEl.dataset.slotId = String(slotId);       // permanent identity
+    boxEl.dataset.slotBox = String(sIdx);        // current visual position for blend overlays
+    retainedBoxes.add(boxEl);
+    stage.appendChild(boxEl);                    // moves existing node into display order
     const canvasEl = boxEl.querySelector('.slot-canvas');
     if (canvasEl) {
       canvasEl.style.padding = `${pad}px ${pad + 8}px`;
@@ -676,12 +772,39 @@ function renderOutputState(data) {
     const hasSpaces = slotData.hasSpaces !== false;
     const highSet = new Set(slotData.highlighted || []);
 
-    const newVerseKey = (slotData.reference || '') + '|' + (slotData.version || '') + '|' + wordsArr.join(' ');
-    if (contentEl.dataset.verseKey !== newVerseKey || data.forcePreviewAnim) {
+    const newVerseKey = (slotData.transId || '001') + '|' + (slotData.reference || '') + '|' + (slotData.version || '') + '|' + wordsArr.join(' ');
+    // BIBLE_OUTPUT_SLOT_REVISION_ANIMATION_V2: ONLY this slot's own revision may trigger a verse transition.
+    const __slotRevisionValue = Array.isArray(data.__slotVerseRevisions)
+      ? Number(data.__slotVerseRevisions[sIdx])
+      : NaN;
+    let __animateThisSlot = false;
+    if (Number.isFinite(__slotRevisionValue) && __slotRevisionValue >= 0) {
+      const __previousSlotRevision = boxEl.dataset.slotVerseAnimationRevision;
+      // A newly created canvas establishes its baseline without animating.
+      if (__previousSlotRevision !== undefined) {
+        const __previousRevisionNumber = Number(__previousSlotRevision);
+        __animateThisSlot = Number.isFinite(__previousRevisionNumber) &&
+          __slotRevisionValue > __previousRevisionNumber;
+      }
+      boxEl.dataset.slotVerseAnimationRevision = String(__slotRevisionValue);
+    } else if (Array.isArray(data.__verseTransitionSlots)) {
+      __animateThisSlot = data.__verseTransitionSlots.some(index => Number(index) === sIdx);
+    }
+    // Animation-setting preview is deliberately scoped to the focused slot.
+    if (data.__forcePreviewSlotIndex !== null && data.__forcePreviewSlotIndex !== undefined &&
+        Number(data.__forcePreviewSlotIndex) === sIdx) __animateThisSlot = true;
+
+    const __verseChangedForThisSlot = contentEl.dataset.verseKey !== newVerseKey;
+    if (__verseChangedForThisSlot || __animateThisSlot) {
       contentEl.dataset.verseKey = newVerseKey;
       contentEl.innerHTML = '';
-      triggerVerseAnimation(contentEl, data.animation, data.navDirection || 'next');
-
+      if (__animateThisSlot) {
+        triggerVerseAnimation(contentEl, data.animation, data.navDirection || 'next');
+      } else {
+        // A text refresh without this slot's revision change must not inherit
+        // or restart an old transition class.
+        ALL_ANIM_CLASSES.forEach(cls => contentEl.classList.remove(cls));
+      }
       wordsArr.forEach((word, wIdx) => {
         const span = document.createElement('span');
         span.textContent = word;
@@ -702,6 +825,10 @@ function renderOutputState(data) {
     updateHighlightClasses(contentEl, wordsArr.length, highSet);
     applyBoxTypography(boxEl, data.fonts);
     adjustSlotFontSize(boxEl, displayMode, data.fonts, lengthFontSizes, letterSpacingPx, lineSpacing);
+  });
+
+  existingBoxes.forEach(box => {
+    if (!retainedBoxes.has(box) && box.parentNode === stage) box.remove();
   });
 
   // Match Operator mini-monitor appearance: the box fill/opacity is a separate
@@ -735,10 +862,18 @@ setInterval(() => {
   }
 }, 80);
 
-// Auto load cached state on launch
-const savedInit = localStorage.getItem('bible_live_payload');
-if (savedInit) {
-  try { renderOutputState(JSON.parse(savedInit)); } catch (err) {}
+// Prefer a fresh server-pushed state if the SSE connection delivered it
+// before output.js finished loading; otherwise use the browser's cached payload.
+const pendingServerInit = window.__pendingOperatorOutputState || null;
+if (pendingServerInit) {
+  window.__pendingOperatorOutputState = null;
+  try { renderOutputState(pendingServerInit); } catch (err) {}
+} else {
+  // Auto load cached state on launch
+  const savedInit = localStorage.getItem('bible_live_payload');
+  if (savedInit) {
+    try { renderOutputState(JSON.parse(savedInit)); } catch (err) {}
+  }
 }
 
 // The 1920x1080 design canvas never changes its internal dimensions. A resize
@@ -768,6 +903,11 @@ function connectLiveSocket() {
   ws.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
+      // BIBLE_OUTPUT_IGNORE_SLAVE_CONTROL_PACKETS_V1
+      // The shared server WebSocket also broadcasts control packets such as
+      // PILOT_LOCK_STATE and JOIN_REJECTED. These are NOT Bible display states.
+      // Only render authoritative payloads that contain the slot array.
+      if (!data || (!Array.isArray(data.slots) && !Array.isArray(data.allSlots))) return;
       renderOutputState(data);
     } catch(e) {}
   };
@@ -790,45 +930,21 @@ window.addEventListener('storage', (e) => {
 });
 
 
-// SAFE_OUTPUT_OVERRIDE
+// SAFE_OUTPUT_OVERRIDE_V2 — keep visibility handling, remove whole-card swap animation.
 const originalRenderOutputState = renderOutputState;
-let lastRenderedText = {};
 
 renderOutputState = function(data) {
-  // 1. PATAKBUHIN ANG ORIGINAL NA RENDER CODE (Kaya hindi masisira ang app)
   originalRenderOutputState(data);
-
   if (!data) return;
 
-  // 2. OVERRIDE HARD CUT: I-force ang CSS Transition para mag-fade
+  // Preserve the existing hide/unhide behaviour for the Output verse stage.
   if (typeof data.hideVerseBox !== 'undefined') {
     document.body.classList.toggle('hide-verse-box-active', !!data.hideVerseBox);
     const stage = document.getElementById('multiSlotStage');
     if (stage && stage.style.display === 'none') stage.style.display = '';
-    
+
     document.querySelectorAll('.render-box, .verse-box').forEach(el => {
-       if (el.style.display === 'none') el.style.display = '';
+      if (el.style.display === 'none') el.style.display = '';
     });
   }
-
-  // 3. APPLY MOVE SWAP ANIMATION
-  setTimeout(() => {
-    // Do not stack the legacy per-card swap animation on top of a layout FLIP.
-    // Still refresh the text cache so the next ordinary verse update is clean.
-    if (window.__bibleLayoutTransitionInProgress) {
-      document.querySelectorAll('.render-box, .verse-box').forEach((card, idx) => {
-        lastRenderedText[idx] = card.textContent.trim();
-      });
-      return;
-    }
-    document.querySelectorAll('.render-box, .verse-box').forEach((card, idx) => {
-      const txt = card.textContent.trim();
-      if (lastRenderedText[idx] !== txt && txt.length > 0) {
-        card.classList.remove('card-swap-anim');
-        void card.offsetWidth; // Reflow
-        card.classList.add('card-swap-anim');
-      }
-      lastRenderedText[idx] = txt;
-    });
-  }, 20);
 };
