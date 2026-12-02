@@ -1152,7 +1152,7 @@
       const fonts = data.fonts || {};
       const modes = settings.modeAdjustments || {};
       const composition = modes[1] || modes['1'] || {};
-      const marginRaw = Number.parseFloat(settings.screenMargin ?? 39);
+      const marginRaw = Number.parseFloat(composition.screenMargin ?? settings.screenMargin ?? 39);
       const margin = Math.min(120, Math.max(0, Number.isFinite(marginRaw) ? marginRaw : 39));
       const availableWidth = Math.max(1, 1920 - margin * 2);
       const availableHeight = Math.max(1, 1080 - margin * 2);
