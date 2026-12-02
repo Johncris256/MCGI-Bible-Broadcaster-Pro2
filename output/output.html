@@ -19,6 +19,13 @@
       });
     };
 
+    function getStableSlotIndex(box, fallbackPosition) {
+      if (!box || !box.dataset) return fallbackPosition;
+      const raw = box.dataset.slotId !== undefined ? box.dataset.slotId : box.dataset.slotBox;
+      const id = Number.parseInt(raw, 10);
+      return Number.isInteger(id) && id >= 0 && id < 4 ? id : fallbackPosition;
+    }
+
     function getVisibleBoxes() {
       const stage = document.getElementById('multiSlotStage') || document.body;
       // Slot index is the order of direct .render-box children. Do not query
@@ -33,7 +40,8 @@
 
     function reapplyPersistentHighlights() {
       const boxes = getVisibleBoxes();
-      boxes.forEach((box, sIdx) => {
+      boxes.forEach((box, position) => {
+        const sIdx = getStableSlotIndex(box, position);
         if (sIdx > 3) return;
 
         const textEl = box.querySelector('.verse-text, [class*="verse"], p');
@@ -76,7 +84,8 @@
     // from the Highlighter SSE path: stale cached indexes must not reappear.
     window.syncOutputPersistentHighlightsFromDOM = function() {
       const boxes = getVisibleBoxes();
-      boxes.forEach((box, sIdx) => {
+      boxes.forEach((box, position) => {
+        const sIdx = getStableSlotIndex(box, position);
         if (sIdx > 3) return;
         const textEl = box.querySelector('.verse-text');
         const words = textEl
@@ -133,7 +142,7 @@
           }
 
           const boxes = getVisibleBoxes();
-          const targetBox = boxes[sIdx];
+          const targetBox = boxes.find((box, position) => getStableSlotIndex(box, position) === sIdx);
           if (targetBox) {
             const words = Array.from(targetBox.querySelectorAll('.ndi-word, span')).filter(w => w.innerText.trim());
             if (words[mappedWordIndex]) {
@@ -150,6 +159,17 @@
             el.classList.remove('active-highlight');
             el.removeAttribute('data-highlighted');
           });
+          return;
+        }
+
+        // BIBLE_OUTPUT_SSE_STATE_RECEIVER_V1: render server state directly when
+        // output.js is ready, or queue it for output.js startup if SSE arrived early.
+        if (msg && (Array.isArray(msg.slots) || Array.isArray(msg.allSlots))) {
+          if (typeof window.renderOutputState === 'function') {
+            window.renderOutputState(msg);
+          } else {
+            window.__pendingOperatorOutputState = msg;
+          }
           return;
         }
 
@@ -1061,7 +1081,7 @@
 <body>
   <div id="outputScreen" aria-label="1920 by 1080 Bible Output Screen">
   <div id="multiSlotStage" class="mode-1">
-    <div class="render-box" data-slot-box="0">
+    <div class="render-box" data-slot-box="0" data-slot-id="0">
       <div class="slot-canvas">
       <div class="reference-container">
         <div class="reference-text-guard">
@@ -1079,15 +1099,22 @@
   </div>
   </div> <!-- /#outputScreen: fixed 1920x1080 composition -->
   <script src="output-animated-backgrounds.js?v=20261108-animated-bg-options-v2"></script>
-  <script src="output.js?v=20261126-multiply-intensity-v1"></script>
+  <script src="output.js?v=20261202-output-control-mode-guard-v3"></script>
   <script src="output-translation.js?v=20261104-viewer-translation-v1"></script>
   <script src="output-viewer-translation.js?v=20261104-local-viewer-translation-v1"></script>
-<script src="output-layout-transition.js?v=20261125-slot1-crossfade-tight-grid-v1"></script>
+<script src="output-layout-transition.js?v=20261202-output-control-mode-guard-v3"></script>
 <script id="OUTPUT_OPERATOR_HIGHLIGHT_AUTHORITY_V1">
   (function() {
     const originalRender = window.renderOutputState;
     if (typeof originalRender !== 'function' || originalRender.__operatorHighlightAuthorityV1) return;
     const wrappedRender = function(data) {
+      // BIBLE_OUTPUT_REJECT_NON_DISPLAY_PACKETS_BEFORE_MODE_V1: do not clear highlight caches or call layout/render wrappers
+      // for Pilot Lock, heartbeat, or other non-display messages.
+      if (!data || typeof data !== 'object') return;
+      const __displaySlots = Array.isArray(data.slots) ? data.slots : data.allSlots;
+      if (!Array.isArray(__displaySlots) || __displaySlots.length === 0) return;
+      const __displayMode = Number(data.displayMode);
+      if (!Number.isInteger(__displayMode) || __displayMode < 1 || __displayMode > 4) return;
       // Prevent the MutationObserver from restoring an old Highlighter SSE set
       // while the authoritative Operator render is replacing word classes.
       if (typeof window.clearOutputPersistentHighlightCache === 'function') {
