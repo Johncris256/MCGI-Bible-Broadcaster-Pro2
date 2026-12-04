@@ -1125,6 +1125,17 @@
       dispBody.style.fontSize = best + 'px';
     }
 
+    // BBL_SLOT_PREVIEW_FIT_FRAME_COALESCE_V1: multiple rapid verse changes in
+    // one browser frame need only one expensive text-measurement pass.
+    let slotPreviewTextFitFrame = 0;
+    function scheduleSlotOperatorPreviewTextFit() {
+      if (slotPreviewTextFitFrame) return;
+      slotPreviewTextFitFrame = requestAnimationFrame(() => {
+        slotPreviewTextFitFrame = 0;
+        fitSlotOperatorPreviewText();
+      });
+    }
+
     function renderSlotOperatorPreviewWords() {
       if (!dispBody) return;
       dispBody.innerHTML = '';
@@ -1142,7 +1153,7 @@
           dispBody.appendChild(space);
         }
       });
-      requestAnimationFrame(fitSlotOperatorPreviewText);
+      scheduleSlotOperatorPreviewTextFit();
     }
 
     function syncSlotOperatorOutputPreview(payload) {
@@ -1230,7 +1241,7 @@
         });
       }
       syncSlotOperatorBlendOverlay();
-      requestAnimationFrame(fitSlotOperatorPreviewText);
+      scheduleSlotOperatorPreviewTextFit();
     }
 
     if (window.ResizeObserver && slavePreviewViewport) {
@@ -1561,6 +1572,11 @@
     });
 
     /* SLOT_OPERATOR_SINGLE_TRANSPORT_V1 */
+    // BBL_SLOT_OPERATOR_ORDERED_HTTP_FALLBACK_V1: preserve click order while
+    // WebSocket is reconnecting; once the queue drains, WebSocket resumes as primary.
+    let fallbackPacketQueue = Promise.resolve();
+    let fallbackPacketCount = 0;
+
     function sendSlavePacket(actionPayload) {
       if (!isLoggedIn) return;
       const packet = {
@@ -1572,53 +1588,85 @@
         packetId: Date.now() + '_' + Math.random().toString(36).slice(2, 12)
       };
 
-      // WebSocket is the low-latency primary path. HTTP is used only as fallback;
-      // sending the same packet over both channels makes the server enqueue it twice.
-      let sentOverSocket = false;
-      if (ws && ws.readyState === WebSocket.OPEN) {
+      if (ws && ws.readyState === WebSocket.OPEN && fallbackPacketCount === 0) {
         try {
           ws.send(JSON.stringify(packet));
-          sentOverSocket = true;
+          return;
         } catch (error) {}
       }
 
-      if (!sentOverSocket) {
-        fetch('/api/slave-action', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(packet)
-        }).catch(() => {});
-      }
+      // Never fire multiple fallback POSTs in parallel: out-of-order HTTP
+      // completion can otherwise make rapid Next/Back commands arrive reordered.
+      fallbackPacketCount += 1;
+      fallbackPacketQueue = fallbackPacketQueue
+        .catch(() => {})
+        .then(async () => {
+          const response = await fetch('/api/slave-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(packet),
+            cache: 'no-store'
+          });
+          if (!response.ok) throw new Error('Slot command request failed: ' + response.status);
+        })
+        .catch(error => {
+          console.warn('Slot Operator command fallback failed:', error);
+        })
+        .finally(() => {
+          fallbackPacketCount = Math.max(0, fallbackPacketCount - 1);
+        });
     }
 
+    /* BBL_SLOT_NAV_STALE_STATE_GUARD_V1 */
     let lastAppliedIncomingStateSignature = '';
+    let latestAcceptedOutputRevision = 0;
+    let latestIncomingApplyToken = 0;
+
     async function applyIncomingState(data) {
       if (!data) return;
+
       let incomingSignature = '';
       try { incomingSignature = JSON.stringify(data); } catch (error) {}
-      if (incomingSignature && incomingSignature === lastAppliedIncomingStateSignature) {
-        return;
-      }
-      if (incomingSignature) lastAppliedIncomingStateSignature = incomingSignature;
+
+      const incomingRevision = Number(data.__outputStateRevision);
+      const hasOutputRevision = Number.isFinite(incomingRevision) && incomingRevision > 0;
+
+      // WebSocket updates are authoritative and ordered. A slower /api/pilots
+      // response must never roll the Slot Operator preview back to an older verse.
+      if (incomingSignature && incomingSignature === lastAppliedIncomingStateSignature) return;
+      if (hasOutputRevision && latestAcceptedOutputRevision > 0 && incomingRevision <= latestAcceptedOutputRevision) return;
+      if (hasOutputRevision) latestAcceptedOutputRevision = incomingRevision;
+
+      // Async translation loads can finish after a newer state has arrived.
+      // Only the most recently received state is allowed to touch the UI/cursor.
+      const applyToken = ++latestIncomingApplyToken;
+      const isStillCurrent = () => applyToken === latestIncomingApplyToken &&
+        (!hasOutputRevision || incomingRevision === latestAcceptedOutputRevision);
+
       latestOutputPayload = data;
       if (data.pilots) updateSlotDropdownLocks(data.pilots);
+
       const sourceSlots = data.allSlots || data.slots;
       if (Array.isArray(sourceSlots)) {
         const slotObj = sourceSlots[mySlotIdx];
         if (slotObj && Array.isArray(slotObj.words) && slotObj.words.length > 0) {
+          const incomingTransId = slotObj.transId ? String(slotObj.transId) : localSlotState.transId;
+          if (incomingTransId && incomingTransId !== localSlotState.transId) {
+            await ensureBibleLoaded(incomingTransId);
+            if (!isStillCurrent()) return;
+            if (bibleCache[incomingTransId]) {
+              localSlotState.transId = incomingTransId;
+              transSelect.value = incomingTransId;
+            }
+          }
+
+          if (!isStillCurrent()) return;
+
           const ref = slotObj.reference || 'GENESIS 1:1';
           const ver = slotObj.version || 'ANG DATING BIBLIA';
           const words = slotObj.words;
 
-          if (slotObj.transId && slotObj.transId !== localSlotState.transId) {
-            localSlotState.transId = slotObj.transId;
-            localSlotState.versionName = ver;
-            transSelect.value = slotObj.transId;
-            await ensureBibleLoaded(slotObj.transId);
-          }
-
-          // The verse text alone is not enough: localNextVerse/localPrevVerse
-          // navigate using this cursor. Keep it aligned with the Main Operator.
+          // Keep the navigation cursor and the rendered verse in one revision.
           const incomingBookIndex = Number(slotObj.bookIndex);
           if (Number.isInteger(incomingBookIndex) && incomingBookIndex >= 0) {
             localSlotState.bookIndex = incomingBookIndex;
@@ -1650,6 +1698,9 @@
           liveStatusBadge.textContent = isLive ? '● LIVE ON OUTPUT' : '● STAGING MODE';
         }
       }
+
+      if (!isStillCurrent()) return;
+      lastAppliedIncomingStateSignature = incomingSignature;
       syncSlotOperatorOutputPreview(data);
     }
 
@@ -1675,15 +1726,25 @@
     }
     connectSocket();
 
-    setInterval(() => {
-      fetch('/api/pilots')
-        .then(r => r.json())
-        .then(d => {
-          if (d && d.pilots) updateSlotDropdownLocks(d.pilots);
-          if (d && d.state) applyIncomingState(d.state);
-        })
-        .catch(() => {});
-    }, 900);
+    // Keep one recovery poll in flight at a time. WebSocket is the low-latency
+    // state path; this poll is only a fallback for locks/state after reconnects.
+    let slotPilotPollInFlight = false;
+    async function pollSlotPilotState() {
+      if (slotPilotPollInFlight) return;
+      slotPilotPollInFlight = true;
+      try {
+        const response = await fetch('/api/pilots', { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data && data.pilots) updateSlotDropdownLocks(data.pilots);
+        if (data && data.state) await applyIncomingState(data.state);
+      } catch (error) {
+      } finally {
+        slotPilotPollInFlight = false;
+      }
+    }
+    pollSlotPilotState();
+    setInterval(pollSlotPilotState, 900);
 
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
