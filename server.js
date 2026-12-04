@@ -737,6 +737,24 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// BBL_WEBSOCKET_SERVER_BOOTSTRAP_V1
+// The pilot relay hook above patches WebSocketServer.prototype, but a real
+// WebSocketServer must also be attached to this HTTP server to accept upgrades.
+let __bblWebSocketServer = null;
+try {
+  const __bblWsModule = require('ws');
+  const __bblWebSocketServerClass = __bblWsModule.Server || __bblWsModule.WebSocketServer;
+  if (!__bblWebSocketServerClass) {
+    throw new Error('The installed "ws" package does not expose WebSocketServer.');
+  }
+  __bblWebSocketServer = new __bblWebSocketServerClass({ server });
+  global.__bblWebSocketServer = __bblWebSocketServer;
+  console.log('✓ Bible Broadcast WebSocket server ready');
+} catch (error) {
+  console.error('⚠ Bible Broadcast WebSocket server could not start:', error && error.message ? error.message : error);
+  // Keep HTTP and the existing /api/pilots polling fallback available.
+}
+
 function startServer(port = Number(PORT), host = process.env.HOST || '0.0.0.0') {
   return new Promise((resolve, reject) => {
     if (server.listening) return resolve(server);
