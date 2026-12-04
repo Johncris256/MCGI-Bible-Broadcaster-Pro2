@@ -567,7 +567,14 @@ function syncState(forcePreviewAnim, options) {
   // content/settings change. A display-mode-only change must NOT re-fit all four
   // canvases: fitOperatorMonitorVerseText() performs repeated layout measurements
   // and was causing a visible flash in the Operator workspace on every mode click.
-  if (!skipOperatorMonitorSync) syncOperatorSlotMonitors(payload);
+  if (!skipOperatorMonitorSync) {
+    const onlySlotMonitorIndex = Number(syncOptions.onlySlotMonitorIndex);
+    if (Number.isInteger(onlySlotMonitorIndex) && onlySlotMonitorIndex >= 0 && onlySlotMonitorIndex < slots.length) {
+      syncOperatorSlotMonitor(onlySlotMonitorIndex, bgToSend, payload);
+    } else {
+      syncOperatorSlotMonitors(payload);
+    }
+  }
 
   // 1. Ipadala sa WebSocket Server (OBS & Web Clients)
   if (window.liveOperatorSocket && window.liveOperatorSocket.readyState === 1) {
@@ -1566,7 +1573,7 @@ function goToNextVerse(slotIdx) {
     }
   }
   loadSlotVerseData(slotIdx, true);
-  syncState();
+  syncState(false, { onlySlotMonitorIndex: slotIdx });
 }
 
 function goToPrevVerse(slotIdx) {
@@ -1600,7 +1607,7 @@ function goToPrevVerse(slotIdx) {
     }
   }
   loadSlotVerseData(slotIdx, true);
-  syncState();
+  syncState(false, { onlySlotMonitorIndex: slotIdx });
 }
 
 document.addEventListener('keydown', (e) => {
@@ -2703,6 +2710,7 @@ initOperatorSocket();
 (function initMainOperatorSlaveHub() {
   const connectedPilots = { 0: null, 1: null, 2: null, 3: null };
   let lastProcessedActionId = 0;
+  let pilotQueuePollInFlight = false;
 
   const style = document.createElement('style');
   style.textContent = `
@@ -2898,13 +2906,13 @@ initOperatorSocket();
   };
 
   // Poll /api/pilots every 600ms para may recovery path pa rin kapag naputol ang WebSocket.
+  // BBL_OPERATOR_SLAVE_POLL_SERIAL_GUARD_V1
   async function pollPilotsAndQueue() {
+    if (pilotQueuePollInFlight) return;
+    pilotQueuePollInFlight = true;
     try {
-      let baseUrl = '';
-      if (window.location.protocol === 'file:') {
-        baseUrl = '';
-      }
-      const res = await fetch(baseUrl + '/api/pilots?since=' + lastProcessedActionId);
+      const res = await fetch('/api/pilots?since=' + lastProcessedActionId, { cache: 'no-store' });
+      if (!res.ok) return;
       const data = await res.json();
       if (data && data.pilots) {
         const now = Date.now();
@@ -2923,7 +2931,10 @@ initOperatorSocket();
           await executeSlaveCommand(cmd);
         }
       }
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      pilotQueuePollInFlight = false;
+    }
   }
 
   setInterval(pollPilotsAndQueue, 600);
