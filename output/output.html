@@ -19,13 +19,6 @@
       });
     };
 
-    function getStableSlotIndex(box, fallbackPosition) {
-      if (!box || !box.dataset) return fallbackPosition;
-      const raw = box.dataset.slotId !== undefined ? box.dataset.slotId : box.dataset.slotBox;
-      const id = Number.parseInt(raw, 10);
-      return Number.isInteger(id) && id >= 0 && id < 4 ? id : fallbackPosition;
-    }
-
     function getVisibleBoxes() {
       const stage = document.getElementById('multiSlotStage') || document.body;
       // Slot index is the order of direct .render-box children. Do not query
@@ -40,8 +33,7 @@
 
     function reapplyPersistentHighlights() {
       const boxes = getVisibleBoxes();
-      boxes.forEach((box, position) => {
-        const sIdx = getStableSlotIndex(box, position);
+      boxes.forEach((box, sIdx) => {
         if (sIdx > 3) return;
 
         const textEl = box.querySelector('.verse-text, [class*="verse"], p');
@@ -84,8 +76,7 @@
     // from the Highlighter SSE path: stale cached indexes must not reappear.
     window.syncOutputPersistentHighlightsFromDOM = function() {
       const boxes = getVisibleBoxes();
-      boxes.forEach((box, position) => {
-        const sIdx = getStableSlotIndex(box, position);
+      boxes.forEach((box, sIdx) => {
         if (sIdx > 3) return;
         const textEl = box.querySelector('.verse-text');
         const words = textEl
@@ -142,7 +133,7 @@
           }
 
           const boxes = getVisibleBoxes();
-          const targetBox = boxes.find((box, position) => getStableSlotIndex(box, position) === sIdx);
+          const targetBox = boxes[sIdx];
           if (targetBox) {
             const words = Array.from(targetBox.querySelectorAll('.ndi-word, span')).filter(w => w.innerText.trim());
             if (words[mappedWordIndex]) {
@@ -159,17 +150,6 @@
             el.classList.remove('active-highlight');
             el.removeAttribute('data-highlighted');
           });
-          return;
-        }
-
-        // BIBLE_OUTPUT_SSE_STATE_RECEIVER_V1: render server state directly when
-        // output.js is ready, or queue it for output.js startup if SSE arrived early.
-        if (msg && (Array.isArray(msg.slots) || Array.isArray(msg.allSlots))) {
-          if (typeof window.renderOutputState === 'function') {
-            window.renderOutputState(msg);
-          } else {
-            window.__pendingOperatorOutputState = msg;
-          }
           return;
         }
 
@@ -946,6 +926,7 @@
     transform: translate3d(-50%, -50%, 0) scale(var(--output-screen-scale, 1));
     transform-origin: center center;
     background-color: #004cff;
+    background-image: url('/images/2024Background.webp');
     background-position: center center;
     background-size: cover;
     background-repeat: no-repeat;
@@ -977,7 +958,16 @@
      and is clipped by the exact same rounded border as the verse content. */
   #multiSlotStage .slot-canvas {
     position: relative !important;
-    background: transparent !important;
+    /* First-paint fallback matches Operator's factory Multiply look (100% / 200%).
+       Output JS replaces this with the saved Split BG and live settings. */
+    background-image:
+      linear-gradient(rgba(66, 99, 139, 1), rgba(66, 99, 139, 1)),
+      url('/images/Bible%20BG.jpg') !important;
+    background-color: transparent !important;
+    background-blend-mode: multiply, normal !important;
+    background-size: cover, cover !important;
+    background-position: center center, center center !important;
+    background-repeat: no-repeat, no-repeat !important;
   }
   #multiSlotStage .slot-canvas > .output-verse-box-blend {
     position: absolute;
@@ -987,9 +977,9 @@
     margin: 0;
     padding: 0;
     pointer-events: none;
-    background-color: #0A193C;
-    opacity: .88;
-    mix-blend-mode: normal;
+    background-color: #445C85;
+    opacity: 1;
+    mix-blend-mode: multiply;
     border-radius: inherit;
   }
   #multiSlotStage .slot-canvas > .reference-container,
@@ -1063,8 +1053,9 @@
       z-index: 1 !important;
       pointer-events: none !important;
       transform: none !important;
-      background-color: #0A193C;
-      mix-blend-mode: normal;
+      background-color: #445C85;
+      opacity: 1;
+      mix-blend-mode: multiply;
     }
     #outputScreen > #outputAnimatedBackgroundLayer {
       z-index: 0 !important;
@@ -1081,7 +1072,7 @@
 <body>
   <div id="outputScreen" aria-label="1920 by 1080 Bible Output Screen">
   <div id="multiSlotStage" class="mode-1">
-    <div class="render-box" data-slot-box="0" data-slot-id="0">
+    <div class="render-box" data-slot-box="0">
       <div class="slot-canvas">
       <div class="reference-container">
         <div class="reference-text-guard">
@@ -1099,22 +1090,15 @@
   </div>
   </div> <!-- /#outputScreen: fixed 1920x1080 composition -->
   <script src="output-animated-backgrounds.js?v=20261108-animated-bg-options-v2"></script>
-  <script src="output.js?v=20261202-output-control-mode-guard-v3"></script>
+  <script src="output.js?v=20261230-v4-slot-blend-compositing-fix1"></script>
   <script src="output-translation.js?v=20261104-viewer-translation-v1"></script>
   <script src="output-viewer-translation.js?v=20261104-local-viewer-translation-v1"></script>
-<script src="output-layout-transition.js?v=20261202-output-control-mode-guard-v3"></script>
+<script src="output-layout-transition.js?v=20261228-flip-stage-transition-lock-v1"></script>
 <script id="OUTPUT_OPERATOR_HIGHLIGHT_AUTHORITY_V1">
   (function() {
     const originalRender = window.renderOutputState;
     if (typeof originalRender !== 'function' || originalRender.__operatorHighlightAuthorityV1) return;
     const wrappedRender = function(data) {
-      // BIBLE_OUTPUT_REJECT_NON_DISPLAY_PACKETS_BEFORE_MODE_V1: do not clear highlight caches or call layout/render wrappers
-      // for Pilot Lock, heartbeat, or other non-display messages.
-      if (!data || typeof data !== 'object') return;
-      const __displaySlots = Array.isArray(data.slots) ? data.slots : data.allSlots;
-      if (!Array.isArray(__displaySlots) || __displaySlots.length === 0) return;
-      const __displayMode = Number(data.displayMode);
-      if (!Number.isInteger(__displayMode) || __displayMode < 1 || __displayMode > 4) return;
       // Prevent the MutationObserver from restoring an old Highlighter SSE set
       // while the authoritative Operator render is replacing word classes.
       if (typeof window.clearOutputPersistentHighlightCache === 'function') {
