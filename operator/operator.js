@@ -1,5 +1,5 @@
 
-window.OPERATOR_MONITOR_PREVIEW_VERSION = "2026-11-14-mini-monitor-font-length-sync-v1";
+window.OPERATOR_MONITOR_PREVIEW_VERSION = "2026-12-30-bg-controls-inline-v1";
 window.onerror = function(msg, url, line) {
   console.error("Operator Error: " + msg + " at line " + line);
 };
@@ -12,8 +12,10 @@ let isMouseDown = false;
 let dragSlotIdx = null;
 let dragStartWordIdx = null;
 let dragTargetState = true;
-const DEFAULT_BACKGROUND_URL = '/images/Bible%20BG.jpg';
+const DEFAULT_BACKGROUND_URL = '/images/2024Background.webp';
+const DEFAULT_SPLIT_BACKGROUND_URL = '/images/Bible%20BG.jpg';
 let currentCustomBg = "url('" + DEFAULT_BACKGROUND_URL + "')";
+let currentCustomSplitBg = "url('" + DEFAULT_SPLIT_BACKGROUND_URL + "')";
 let animatedBgActive = localStorage.getItem('bible_background_mode') === 'animated';
 const VALID_ANIMATED_BG_SELECTIONS = new Set(['blue-wave', 'digibible-blue', 'spbb-pennant']);
 let selectedAnimatedBg = localStorage.getItem('bible_animated_bg_selection') || 'blue-wave';
@@ -28,57 +30,6 @@ const slots = [
   { transId: '001', versionName: 'ANG DATING BIBLIA', bookIndex: 0, chapter: '1', verse: '3', words: [], highlighted: new Set() },
   { transId: '001', versionName: 'ANG DATING BIBLIA', bookIndex: 0, chapter: '1', verse: '4', words: [], highlighted: new Set() }
 ];
-
-// SLOT IDENTITY IS PERMANENT (0..3). This array controls presentation order only.
-const SLOT_DISPLAY_ORDER_STORAGE_KEY = 'bible_slot_display_order_v1';
-function normalizeSlotDisplayOrder(value) {
-  const source = Array.isArray(value) ? value : [];
-  const result = [];
-  source.forEach(raw => {
-    const id = Number(raw);
-    if (Number.isInteger(id) && id >= 0 && id < 4 && !result.includes(id)) result.push(id);
-  });
-  for (let id = 0; id < 4; id++) if (!result.includes(id)) result.push(id);
-  return result;
-}
-function readSlotDisplayOrder() {
-  try { return normalizeSlotDisplayOrder(JSON.parse(localStorage.getItem(SLOT_DISPLAY_ORDER_STORAGE_KEY) || '[]')); }
-  catch (error) { return [0, 1, 2, 3]; }
-}
-let slotDisplayOrder = readSlotDisplayOrder();
-let draggedCardSlot = null;
-function isSlotVisibleOnOutput(slotId) {
-  return slotDisplayOrder.slice(0, outputDisplayMode).includes(slotId);
-}
-function saveSlotDisplayOrder() {
-  try { localStorage.setItem(SLOT_DISPLAY_ORDER_STORAGE_KEY, JSON.stringify(slotDisplayOrder)); } catch (error) {}
-}
-function applySlotDisplayOrder() {
-  slotDisplayOrder = normalizeSlotDisplayOrder(slotDisplayOrder);
-  const grid = document.getElementById('workspaceGrid');
-  if (grid) {
-    const cardsById = new Map();
-    Array.from(grid.querySelectorAll(':scope > .slot-card')).forEach(card => {
-      const id = Number.parseInt(card.dataset.slot, 10);
-      if (Number.isInteger(id) && id >= 0 && id < 4) cardsById.set(id, card);
-    });
-    slotDisplayOrder.forEach(id => {
-      const card = cardsById.get(id);
-      if (card) grid.appendChild(card);
-    });
-  }
-  const fullPill = document.querySelector('.mode-pill[data-mode="1"]');
-  if (fullPill) fullPill.textContent = '1 Full (Slot ' + (slotDisplayOrder[0] + 1) + ' Live)';
-  updateOutputLiveBadges();
-  updateWorkspaceUI();
-}
-function resetSlotDisplayOrder() {
-  slotDisplayOrder = [0, 1, 2, 3];
-  saveSlotDisplayOrder();
-  applySlotDisplayOrder();
-  syncState();
-}
-
 
 const DEFAULT_ARIAL = 'Arial, Helvetica, sans-serif';
 const VERSE_LENGTH_RANGES = Object.freeze([
@@ -320,10 +271,6 @@ syncSharedTypographySettingsToLayoutState();
 // Server-memory hydration happens after this script initializes on a new device.
 // Reload the per-mode values then, and rebroadcast once the workspace is ready.
 window.addEventListener('bbl-live-storage-hydrated', () => {
-  // Restore the server-synced presentation order after shared localStorage hydrates.
-  slotDisplayOrder = readSlotDisplayOrder();
-  applySlotDisplayOrder();
-
   // Upgrade old factory defaults once, but preserve values that the operator
   // had deliberately customized away from the old defaults.
   const defaultsVersion = '2026-11-12-bible-font-defaults-v1';
@@ -368,17 +315,6 @@ window.addEventListener('bbl-live-storage-hydrated', () => {
 
   // Re-read settings only after server memory has hydrated, avoiding old
   // browser defaults overwriting the shared session.
-  // One-time migration: the previous factory default was enabled. Apply the
-  // Apply the OFF-by-default value only when no Verse Transition preference exists.
-  // An existing explicit ON/OFF choice restored from server memory is preserved.
-  const verseTransitionDefaultVersion = '2026-12-02-verse-transition-disabled-default-v1';
-  if (localStorage.getItem('bible_verse_transition_default_version') !== verseTransitionDefaultVersion) {
-    if (localStorage.getItem('bible_anim_enabled') === null) {
-      localStorage.setItem('bible_anim_enabled', 'false');
-    }
-    localStorage.setItem('bible_verse_transition_default_version', verseTransitionDefaultVersion);
-  }
-  window.customAnimSettings = readCustomAnimSettingsFromStorage();
   window.customOutputFonts = {
     ref: localStorage.getItem('bible_font_ref') || DEFAULT_ARIAL,
     refBold: localStorage.getItem('bible_font_ref_bold') !== 'false',
@@ -412,6 +348,9 @@ window.addEventListener('bbl-live-storage-hydrated', () => {
   const savedBgUrl = localStorage.getItem('bible_custom_bg_url');
   currentCustomBg = savedBgUrl && /^\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)$/.test(savedBgUrl)
     ? "url('" + savedBgUrl + "')" : "url('" + DEFAULT_BACKGROUND_URL + "')";
+  const savedSplitBgUrl = localStorage.getItem('bible_custom_split_bg_url');
+  currentCustomSplitBg = savedSplitBgUrl && /^\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)$/.test(savedSplitBgUrl)
+    ? "url('" + savedSplitBgUrl + "')" : "url('" + DEFAULT_SPLIT_BACKGROUND_URL + "')";
   animatedBgActive = localStorage.getItem('bible_background_mode') === 'animated';
   selectedAnimatedBg = localStorage.getItem('bible_animated_bg_selection') || 'blue-wave';
   if (typeof updateAnimatedBgButtonState === 'function') updateAnimatedBgButtonState();
@@ -426,18 +365,14 @@ window.addEventListener('bbl-live-storage-hydrated', () => {
   if (window._workspaceBooted) syncState();
 });
 
-function readCustomAnimSettingsFromStorage() {
-  return {
-    // Verse transition is OFF by default; an explicit saved 'true' enables it.
-    enabled: localStorage.getItem('bible_anim_enabled') === 'true',
-    style: localStorage.getItem('bible_anim_style') || 'fadeSlide',
-    duration: parseFloat(localStorage.getItem('bible_anim_duration') || '0.55'),
-    highlightAnimEnabled: localStorage.getItem('bible_high_anim_enabled') !== 'false',
-    highlightDuration: parseFloat(localStorage.getItem('bible_high_anim_duration') || '0.35'),
-    highlightOpacity: parseFloat(localStorage.getItem('bible_high_opacity') || '0.50')
-  };
-}
-window.customAnimSettings = readCustomAnimSettingsFromStorage();
+window.customAnimSettings = {
+  enabled: localStorage.getItem('bible_anim_enabled') !== 'false',
+  style: localStorage.getItem('bible_anim_style') || 'fadeSlide',
+  duration: parseFloat(localStorage.getItem('bible_anim_duration') || '0.55'),
+  highlightAnimEnabled: localStorage.getItem('bible_high_anim_enabled') !== 'false',
+  highlightDuration: parseFloat(localStorage.getItem('bible_high_anim_duration') || '0.35'),
+  highlightOpacity: parseFloat(localStorage.getItem('bible_high_opacity') || '0.50')
+};
 
 async function ensureTranslationLoaded(transId) {
   if (translationsCache[transId]) return translationsCache[transId];
@@ -478,44 +413,8 @@ function syncState(forcePreviewAnim, options) {
     highlighted: Array.from(s.highlighted)
   }));
 
-  // BIBLE_OUTPUT_SLOT_REVISION_ANIMATION_V2: track verse changes independently for each permanent slot.
-  // The first sync establishes a baseline; later changes increment only the
-  // revision belonging to the slot whose verse identity actually changed.
-  const __slotVerseKeys = serializedSlots.map(slot => [
-    String(slot.transId || '001'),
-    String(slot.reference || ''),
-    String(slot.version || ''),
-    Array.isArray(slot.words) ? slot.words.join(' ') : ''
-  ].join('|'));
-  let __slotRevisionState = window.__bibleOutputSlotRevisionState;
-  if (!__slotRevisionState || !Array.isArray(__slotRevisionState.keys) || !Array.isArray(__slotRevisionState.revisions)) {
-    __slotRevisionState = {
-      keys: __slotVerseKeys.slice(),
-      revisions: __slotVerseKeys.map(() => 0)
-    };
-  } else {
-    for (let i = 0; i < __slotVerseKeys.length; i++) {
-      if (__slotRevisionState.keys[i] !== __slotVerseKeys[i]) {
-        __slotRevisionState.revisions[i] = (Number(__slotRevisionState.revisions[i]) || 0) + 1;
-      }
-    }
-    __slotRevisionState.keys = __slotVerseKeys.slice();
-    __slotRevisionState.revisions = __slotVerseKeys.map((_, i) => Number(__slotRevisionState.revisions[i]) || 0);
-  }
-  window.__bibleOutputSlotRevisionState = __slotRevisionState;
-  const __outputStateRevision = Math.max(
-    (Number(window.__bibleOutputStateRevision) || 0) + 1,
-    Date.now() * 1000
-  );
-  window.__bibleOutputStateRevision = __outputStateRevision;
-
   const payload = {
-    __outputStateRevision,
-    __slotVerseRevisions: __slotRevisionState.revisions.slice(),
-    __forcePreviewSlotIndex: forcePreviewAnim ? activeSlotIndex : null,
     displayMode: outputDisplayMode,
-    // Canonical slots stay in Slot 1..4 order. Only this mapping changes on drag.
-    displayOrder: slotDisplayOrder.slice(),
     slots: serializedSlots,
     allSlots: serializedSlots,
     reference: serializedSlots[0].reference,
@@ -524,6 +423,7 @@ function syncState(forcePreviewAnim, options) {
     hasSpaces: serializedSlots[0].hasSpaces,
     highlighted: serializedSlots[0].highlighted,
     bg: bgToSend,
+    splitBg: currentCustomSplitBg || "url('" + DEFAULT_SPLIT_BACKGROUND_URL + "')",
     fonts: window.customOutputFonts,
     animation: window.customAnimSettings,
     navDirection: window.lastNavDirection || 'next',
@@ -544,53 +444,16 @@ function syncState(forcePreviewAnim, options) {
     }
   };
 
-  // BIBLE_SLOT_OPERATOR_NAV_SOURCE_V1: tag only navigation relayed by a Slot Operator.
-  // The marker travels with this one syncState payload and never affects local Main Operator buttons.
-  const __slotOperatorNav = window.__bibleSlotOperatorNavigation;
-  if (__slotOperatorNav && Number.isInteger(Number(__slotOperatorNav.slotIndex))) {
-    payload.__navigationSource = 'slotoperator';
-    payload.__navigationSlotIndex = Number(__slotOperatorNav.slotIndex);
-    payload.__navigationAction = String(__slotOperatorNav.action || '');
-  }
-
-    // Distinguish a genuine new syncState() from the same payload mirrored by
-  // WebSocket, BroadcastChannel, localStorage and SSE. This lets dedupe ignore
-  // transport duplicates without suppressing a quick return to the same verse.
-  window.__bibleOperatorRevisionSeq = (window.__bibleOperatorRevisionSeq || 0) + 1;
-  payload.__stateRevision = Date.now().toString(36) + '-' + window.__bibleOperatorRevisionSeq.toString(36);
-
-  // Retain the latest complete state for the low-frequency server heartbeat.
-  // This reference is refreshed only by real Operator state changes.
-  window.__bibleLastOutputStatePayload = payload;
-
   // Keep the Operator's four 16:9 monitor previews in sync when preview-affecting
   // content/settings change. A display-mode-only change must NOT re-fit all four
   // canvases: fitOperatorMonitorVerseText() performs repeated layout measurements
   // and was causing a visible flash in the Operator workspace on every mode click.
-  if (!skipOperatorMonitorSync) {
-    const onlySlotMonitorIndex = Number(syncOptions.onlySlotMonitorIndex);
-    if (Number.isInteger(onlySlotMonitorIndex) && onlySlotMonitorIndex >= 0 && onlySlotMonitorIndex < slots.length) {
-      syncOperatorSlotMonitor(onlySlotMonitorIndex, bgToSend, payload);
-    } else {
-      syncOperatorSlotMonitors(payload);
-    }
-  }
+  if (!skipOperatorMonitorSync) syncOperatorSlotMonitors(payload);
 
   // 1. Ipadala sa WebSocket Server (OBS & Web Clients)
   if (window.liveOperatorSocket && window.liveOperatorSocket.readyState === 1) {
     try { window.liveOperatorSocket.send(JSON.stringify(payload)); } catch(e) {}
   }
-
-  // Keep the server's authoritative snapshot in sync for Slot Operators on
-  // other devices. WebSocket state capture remains as a secondary path.
-  if (window.__bibleOperatorStateSyncTimer) clearTimeout(window.__bibleOperatorStateSyncTimer);
-  window.__bibleOperatorStateSyncTimer = setTimeout(() => {
-    fetch('/api/slave-action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'OPERATOR_STATE_SYNC', state: payload })
-    }).catch(() => {});
-  }, 60);
 
   // 2. Reuse one BroadcastChannel instead of allocating a new channel for
   // every update. This avoids accumulating open channels during live operation.
@@ -606,26 +469,6 @@ function syncState(forcePreviewAnim, options) {
   // 3. LocalStorage
   try {
     localStorage.setItem('bible_live_payload', JSON.stringify(payload));
-
-    // BIBLE_BROADCAST_WEBSOCKET_MEMORY_V1: one compact, overwrite-only snapshot.
-    // Slot array indexes are permanent Slot IDs (0-3), not current screen positions.
-    const lastOpenSlotsSnapshot = {
-      version: 1,
-      slots: serializedSlots.slice(0, 4).map((slot, slotIndex) => ({
-        slotIndex,
-        transId: slot.transId,
-        bookIndex: slot.bookIndex,
-        chapter: slot.chapter,
-        verse: slot.verse,
-        versionName: slot.version,
-        reference: slot.reference
-      }))
-    };
-    const lastOpenSlotsJSON = JSON.stringify(lastOpenSlotsSnapshot);
-    if (localStorage.getItem('bible_last_open_slots') !== lastOpenSlotsJSON) {
-      localStorage.setItem('bible_last_open_slots', lastOpenSlotsJSON);
-    }
-
     localStorage.setItem('bible_live_timestamp', String(Date.now()));
   } catch(e) {}
 }
@@ -687,7 +530,7 @@ function updateSlotHeaderMeta(slotIdx) {
 
   if (titleEl) titleEl.textContent = 'Slot ' + (slotIdx + 1) + ': ' + (s.reference || 'GENESIS 1:1');
 
-  const isLiveOnOutput = isSlotVisibleOnOutput(slotIdx);
+  const isLiveOnOutput = slotIdx < outputDisplayMode;
   if (badgeEl) {
     badgeEl.className = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     badgeEl.textContent = isLiveOnOutput ? '● LIVE' : '● STAGING';
@@ -716,7 +559,7 @@ function updateOutputLiveBadges() {
   for (let i = 0; i < 4; i++) {
     const badgeEl = document.getElementById('slotBadge' + i);
     if (!badgeEl) continue;
-    const isLiveOnOutput = isSlotVisibleOnOutput(i);
+    const isLiveOnOutput = i < outputDisplayMode;
     const nextClass = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     const nextText = isLiveOnOutput ? '● LIVE' : '● STAGING';
     if (badgeEl.className !== nextClass) badgeEl.className = nextClass;
@@ -808,26 +651,53 @@ function ensureOperatorSlotMonitor(slotIdx) {
 }
 
 function syncOperatorMonitorBlendOverlay(slotIdx) {
+  // Background tint is now painted directly on each monitor stage together
+  // with its Split BG. A separate blend sibling produced subtle differences
+  // between the focused/live tile and the remaining previews.
   const region = document.getElementById('slotCanvas' + slotIdx);
-  if (!region) return;
-  const virtual = region.querySelector('.slot-monitor-virtual');
-  const stage = region.querySelector('.slot-monitor-stage');
-  const blend = region.querySelector('.slot-monitor-blend');
-  if (!virtual || !stage || !blend) return;
+  const blend = region && region.querySelector('.slot-monitor-blend');
+  if (blend) blend.style.setProperty('display', 'none', 'important');
+}
 
-  const virtualRect = virtual.getBoundingClientRect();
-  const stageRect = stage.getBoundingClientRect();
-  const scaleX = virtualRect.width / 1920;
-  const scaleY = virtualRect.height / 1080;
-  if (!scaleX || !scaleY || !stageRect.width || !stageRect.height) {
-    blend.style.display = 'none';
-    return;
+function normalizeOperatorSplitBackground(value) {
+  const fallback = "url('/images/Bible%20BG.jpg')";
+  if (typeof value !== 'string') return fallback;
+  const match = value.match(/^url\(\s*(['"]?)(\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)|\/images\/Bible%20BG\.jpg)\1\s*\)$/i);
+  return match ? `url("${match[2]}")` : fallback;
+}
+
+function operatorHexToRgba(hex, alpha) {
+  const match = String(hex || '').match(/^#([0-9a-f]{6})$/i);
+  if (!match) return `rgba(10, 25, 60, ${alpha})`;
+  const value = match[1];
+  return `rgba(${parseInt(value.slice(0, 2), 16)}, ${parseInt(value.slice(2, 4), 16)}, ${parseInt(value.slice(4, 6), 16)}, ${alpha})`;
+}
+
+function applyOperatorMonitorSplitBackground(stage, splitBgValue, settings) {
+  if (!stage) return;
+  const s = settings || {};
+  const opacityRaw = Number.parseInt(s.verseBoxOpacity ?? 100, 10);
+  const opacity = Math.min(100, Math.max(0, Number.isFinite(opacityRaw) ? opacityRaw : 100)) / 100;
+  const mode = ['default', 'multiply', 'darken'].includes(s.verseBoxBlendMode) ? s.verseBoxBlendMode : 'multiply';
+  const intensityRaw = Number.parseInt(s.verseBoxMultiplyIntensity ?? DEFAULT_VERSE_BOX_MULTIPLY_INTENSITY, 10);
+  const intensity = Math.min(300, Math.max(100, Number.isFinite(intensityRaw) ? intensityRaw : DEFAULT_VERSE_BOX_MULTIPLY_INTENSITY));
+  const fill = mode === 'multiply'
+    ? getVerseBoxMultiplyFillColor(intensity)
+    : (mode === 'darken' ? '#243B5E' : '#0A193C');
+  const layers = [];
+  if (!s.hideBoxBg && opacity > 0) {
+    const tint = operatorHexToRgba(fill, opacity);
+    layers.push(`linear-gradient(${tint}, ${tint})`);
   }
-  blend.style.left = ((stageRect.left - virtualRect.left) / scaleX) + 'px';
-  blend.style.top = ((stageRect.top - virtualRect.top) / scaleY) + 'px';
-  blend.style.width = (stageRect.width / scaleX) + 'px';
-  blend.style.height = (stageRect.height / scaleY) + 'px';
-  blend.style.borderRadius = getComputedStyle(stage).borderRadius;
+  layers.push(normalizeOperatorSplitBackground(splitBgValue));
+
+  const blend = mode === 'default' ? 'normal' : mode;
+  stage.style.setProperty('background-image', layers.join(', '), 'important');
+  stage.style.setProperty('background-color', 'transparent', 'important');
+  stage.style.setProperty('background-size', layers.map(() => 'cover').join(', '), 'important');
+  stage.style.setProperty('background-position', layers.map(() => 'center center').join(', '), 'important');
+  stage.style.setProperty('background-repeat', layers.map(() => 'no-repeat').join(', '), 'important');
+  stage.style.setProperty('background-blend-mode', layers.length > 1 ? `${blend}, normal` : 'normal', 'important');
 }
 
 function fitOperatorSlotMonitorViewport(slotIdx, observedContentRect) {
@@ -862,7 +732,7 @@ function fitOperatorSlotMonitorViewport(slotIdx, observedContentRect) {
 
 function setOperatorMonitorBackground(element, bgValue) {
   if (!element) return;
-  const value = (typeof bgValue === 'string' && bgValue) ? bgValue : "url('/images/Bible%20BG.jpg')";
+  const value = (typeof bgValue === 'string' && bgValue) ? bgValue : "url('/images/2024Background.webp')";
   element.style.backgroundImage = 'none';
   element.style.backgroundColor = '#0757b8';
   element.dataset.bgType = 'default';
@@ -969,7 +839,7 @@ function fitOperatorMonitorVerseText(slotIdx, settings, fonts, modeSettings) {
   text.style.fontSize = best + 'px';
 }
 
-function syncOperatorSlotMonitor(slotIdx, bgValue, payload) {
+function syncOperatorSlotMonitor(slotIdx, fullBackgroundValue, splitBgValue, payload) {
   const monitor = ensureOperatorSlotMonitor(slotIdx);
   if (!monitor) return;
   const slot = slots[slotIdx];
@@ -1018,21 +888,10 @@ function syncOperatorSlotMonitor(slotIdx, bgValue, payload) {
   if (referenceContainer) referenceContainer.style.marginBottom = topGap + 'px';
 
   const hidden = !!settings.hideBoxBg;
-  const opacityRaw = Number.parseInt(settings.verseBoxOpacity ?? 100, 10);
-  const opacity = Math.min(100, Math.max(0, Number.isFinite(opacityRaw) ? opacityRaw : 100)) / 100;
-  const requestedMode = ['default', 'multiply', 'darken'].includes(settings.verseBoxBlendMode) ? settings.verseBoxBlendMode : 'multiply';
-  const multiplyIntensityRaw = Number.parseInt(settings.verseBoxMultiplyIntensity ?? DEFAULT_VERSE_BOX_MULTIPLY_INTENSITY, 10);
-  const multiplyIntensity = Math.min(300, Math.max(100, Number.isFinite(multiplyIntensityRaw) ? multiplyIntensityRaw : DEFAULT_VERSE_BOX_MULTIPLY_INTENSITY));
-  const fill = requestedMode === 'multiply' ? getVerseBoxMultiplyFillColor(multiplyIntensity) : (requestedMode === 'darken' ? '#243B5E' : '#0A193C');
-  if (monitor.blend) {
-    monitor.blend.style.display = hidden || opacity <= 0 ? 'none' : 'block';
-    monitor.blend.style.backgroundColor = fill;
-    monitor.blend.style.opacity = String(opacity);
-    monitor.blend.style.mixBlendMode = requestedMode === 'default' ? 'normal' : requestedMode;
-  }
-  if (monitor.blend) {
-    monitor.blend.style.display = hidden || opacity <= 0 ? 'none' : 'block';
-  }
+  // Match Output's single compositing path: paint Split BG plus tint directly
+  // on this slot's canvas. Do not use a separate mix-blend overlay sibling.
+  applyOperatorMonitorSplitBackground(stage, splitBgValue, settings);
+  if (monitor.blend) monitor.blend.style.setProperty('display', 'none', 'important');
   const showGoldStroke = settings.showGoldStroke !== false;
   stage.style.border = hidden ? 'none' : (showGoldStroke ? '2px solid #A78336' : '2px solid transparent');
   stage.style.borderRadius = hidden ? '0px' : '64px';
@@ -1042,7 +901,7 @@ function syncOperatorSlotMonitor(slotIdx, bgValue, payload) {
       ? '0 10px 30px rgba(0,0,0,.60), inset 0 0 0 1px rgba(240,213,150,.20)'
       : '0 10px 30px rgba(0,0,0,.60)');
 
-  setOperatorMonitorBackground(monitor.background, bgValue || data.bg || "url('/images/Bible%20BG.jpg')");
+  setOperatorMonitorBackground(monitor.background, fullBackgroundValue || data.bg || "url('/images/2024Background.webp')");
   if (monitor.reference) {
     monitor.reference.textContent = slot.reference || 'GENESIS 1:1';
     monitor.reference.style.fontFamily = fonts.ref || DEFAULT_ARIAL;
@@ -1078,8 +937,9 @@ function syncOperatorSlotMonitor(slotIdx, bgValue, payload) {
 
 function syncOperatorSlotMonitors(payload) {
   const data = payload || {};
-  const bg = data.bg || (animatedBgActive ? 'animated:' + selectedAnimatedBg : (currentCustomBg || '#004cff'));
-  for (let i = 0; i < 4; i++) syncOperatorSlotMonitor(i, bg, data);
+  const fullBg = data.bg || "url('" + DEFAULT_BACKGROUND_URL + "')";
+  const splitBg = data.splitBg || "url('" + DEFAULT_SPLIT_BACKGROUND_URL + "')";
+  for (let i = 0; i < 4; i++) syncOperatorSlotMonitor(i, fullBg, splitBg, data);
 }
 
 function renderSlotCanvas(slotIdx) {
@@ -1176,52 +1036,36 @@ document.addEventListener('mouseup', () => {
   dragStartWordIdx = null;
 });
 
-// SLOT CARD DRAG: swap display positions only. Never exchange slots[] data.
+// SLOT CARD CLICK & DRAG TO SWAP
 document.querySelectorAll('.slot-card').forEach(card => {
-  const slotId = Number.parseInt(card.dataset.slot, 10); // permanent identity
-  card.addEventListener('click', () => focusSlot(slotId));
+  const idx = parseInt(card.dataset.slot, 10);
+  card.addEventListener('click', () => focusSlot(idx));
 
   card.addEventListener('dragstart', (e) => {
-    draggedCardSlot = slotId;
+    draggedCardSlot = idx;
     e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', String(slotId)); } catch (error) {}
-  });
-  card.addEventListener('dragend', () => {
-    draggedCardSlot = null;
-    document.querySelectorAll('.slot-card.drag-over').forEach(el => el.classList.remove('drag-over'));
   });
   card.addEventListener('dragover', (e) => {
     e.preventDefault();
-    if (draggedCardSlot !== null && draggedCardSlot !== slotId) card.classList.add('drag-over');
+    card.classList.add('drag-over');
   });
   card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
   card.addEventListener('drop', (e) => {
     e.preventDefault();
     card.classList.remove('drag-over');
-    const fromId = draggedCardSlot;
-    draggedCardSlot = null;
-    if (fromId === null || fromId === slotId) return;
+    if (draggedCardSlot === null || draggedCardSlot === idx) return;
 
-    const fromPosition = slotDisplayOrder.indexOf(fromId);
-    const toPosition = slotDisplayOrder.indexOf(slotId);
-    if (fromPosition < 0 || toPosition < 0) return;
+    const temp = { ...slots[draggedCardSlot], highlighted: new Set(slots[draggedCardSlot].highlighted) };
+    slots[draggedCardSlot] = { ...slots[idx], highlighted: new Set(slots[idx].highlighted) };
+    slots[idx] = temp;
 
-    // Same swap gesture as before, but only the order map is changed.
-    const temp = slotDisplayOrder[fromPosition];
-    slotDisplayOrder[fromPosition] = slotDisplayOrder[toPosition];
-    slotDisplayOrder[toPosition] = temp;
-    saveSlotDisplayOrder();
-    applySlotDisplayOrder();
-    // Keep keyboard/navigation focus tied to the permanent slot identity.
-    focusSlot(fromId);
+    renderSlotCanvas(draggedCardSlot);
+    renderSlotCanvas(idx);
+    focusSlot(idx);
     syncState();
+    draggedCardSlot = null;
   });
 });
-
-// Reset visual arrangement without clearing verses, histories or highlights.
-const resetSlotOrderButton = document.getElementById('resetSlotOrderBtn');
-if (resetSlotOrderButton) resetSlotOrderButton.addEventListener('click', resetSlotDisplayOrder);
-applySlotDisplayOrder();
 
 // MINI PREV / NEXT BUTTONS
 document.querySelectorAll('.mini-nav-btn').forEach(btn => {
@@ -1406,6 +1250,10 @@ try {
   if (savedBgUrl && /^\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)$/.test(savedBgUrl)) {
     currentCustomBg = "url('" + savedBgUrl + "')";
   }
+  const savedSplitBgUrl = localStorage.getItem('bible_custom_split_bg_url');
+  if (savedSplitBgUrl && /^\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)$/.test(savedSplitBgUrl)) {
+    currentCustomSplitBg = "url('" + savedSplitBgUrl + "')";
+  }
 } catch (e) {}
 
 function updateAnimatedBgButtonState() {
@@ -1486,6 +1334,152 @@ if (restoreDefaultBgBtn) {
   });
 }
 
+// SPLIT BACKGROUND CONTROLS
+// Keep the two full-screen background buttons and two split-background buttons
+// together in one compact row. This avoids adding a second row that makes the
+// Background Settings panel taller or compresses its available preview area.
+(function installSplitBackgroundControls() {
+  if (!uploadImgBtn || !restoreDefaultBgBtn || document.getElementById('splitBgControls')) return;
+
+  const rowHost = uploadImgBtn.parentElement;
+  if (!rowHost) return;
+
+  const uploadSplitBtn = uploadImgBtn.cloneNode(false);
+  uploadSplitBtn.id = 'uploadSplitBgBtn';
+  uploadSplitBtn.type = 'button';
+  uploadSplitBtn.disabled = false;
+  uploadSplitBtn.textContent = 'Upload Split BG';
+  uploadSplitBtn.title = 'Upload a separate background image for split layouts';
+  uploadSplitBtn.setAttribute('aria-label', 'Upload a separate background image for split layouts');
+
+  const restoreSplitBtn = restoreDefaultBgBtn.cloneNode(false);
+  restoreSplitBtn.id = 'restoreDefaultSplitBgBtn';
+  restoreSplitBtn.type = 'button';
+  restoreSplitBtn.disabled = false;
+  restoreSplitBtn.textContent = 'Default Split BG';
+  restoreSplitBtn.title = 'Restore the default split background image';
+  restoreSplitBtn.setAttribute('aria-label', 'Restore the default split background image');
+
+  const splitInput = document.createElement('input');
+  splitInput.type = 'file';
+  splitInput.id = 'splitBgImageInput';
+  splitInput.accept = 'image/jpeg,image/png,image/gif,image/webp,image/bmp';
+  splitInput.hidden = true;
+
+  const controls = document.createElement('div');
+  controls.id = 'splitBgControls';
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', 'Background image controls');
+  controls.style.cssText = [
+    'display:flex',
+    'flex:1 1 auto',
+    'flex-flow:row nowrap',
+    'align-items:center',
+    'gap:6px',
+    'width:auto',
+    'min-width:0',
+    'max-width:none',
+    'box-sizing:border-box',
+    'margin:0 0 0 10px',
+    'padding:0'
+  ].join(';');
+
+  // Put all four background actions on the same top row as Home Portal and
+  // the BG color picker. This recovers the vertical space previously consumed
+  // by their own row and leaves more height for the slot monitor panels.
+  const topControlsRow = document.querySelector('.op-row-2');
+  const targetRow = topControlsRow || rowHost;
+  if (targetRow !== rowHost) {
+    targetRow.style.setProperty('display', 'flex', 'important');
+    targetRow.style.setProperty('flex-flow', 'row nowrap', 'important');
+    targetRow.style.setProperty('align-items', 'center', 'important');
+    targetRow.style.setProperty('min-width', '0', 'important');
+    targetRow.style.setProperty('width', '100%', 'important');
+    targetRow.style.setProperty('box-sizing', 'border-box', 'important');
+  }
+
+  let bgAnchor = bgColor;
+  while (bgAnchor && bgAnchor.parentElement && bgAnchor.parentElement !== targetRow) {
+    bgAnchor = bgAnchor.parentElement;
+  }
+  if (bgAnchor && bgAnchor.parentElement === targetRow) {
+    targetRow.insertBefore(controls, bgAnchor.nextSibling);
+  } else {
+    targetRow.appendChild(controls);
+  }
+
+  // Move the pre-existing hidden file input with its button. Event listeners
+  // remain attached because the same DOM node is moved, not recreated.
+  [uploadImgBtn, restoreDefaultBgBtn, uploadSplitBtn, restoreSplitBtn, bgImageInput, splitInput]
+    .filter(Boolean)
+    .forEach(element => controls.appendChild(element));
+
+  // Four equal columns use compact type without clipping or ellipsizing labels.
+  [uploadImgBtn, restoreDefaultBgBtn, uploadSplitBtn, restoreSplitBtn].forEach(button => {
+    button.style.setProperty('display', 'block', 'important');
+    button.style.setProperty('flex', '1 1 0', 'important');
+    button.style.setProperty('width', 'auto', 'important');
+    button.style.setProperty('min-width', '0', 'important');
+    button.style.setProperty('max-width', 'none', 'important');
+    button.style.setProperty('box-sizing', 'border-box', 'important');
+    button.style.setProperty('white-space', 'nowrap', 'important');
+    button.style.setProperty('overflow', 'visible', 'important');
+    button.style.setProperty('text-overflow', 'clip', 'important');
+    button.style.setProperty('font-size', '10px', 'important');
+    button.style.setProperty('line-height', '1.1', 'important');
+    button.style.setProperty('min-height', '27px', 'important');
+    button.style.setProperty('padding-left', '6px', 'important');
+    button.style.setProperty('padding-right', '6px', 'important');
+  });
+
+  // The old button-only row is now empty; collapse it if it has no other
+  // visible controls so it cannot leave a blank strip above the workspace.
+  if (rowHost !== targetRow) {
+    const hasVisibleChildren = Array.from(rowHost.children).some(element => {
+      if (element.hidden || element === bgImageInput) return false;
+      const style = window.getComputedStyle(element);
+      return style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    if (!hasVisibleChildren) rowHost.style.setProperty('display', 'none', 'important');
+  }
+
+  uploadSplitBtn.addEventListener('click', () => splitInput.click());
+  splitInput.addEventListener('change', async event => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const oldLabel = uploadSplitBtn.textContent;
+    uploadSplitBtn.disabled = true;
+    uploadSplitBtn.textContent = 'Uploading...';
+    try {
+      const response = await fetch('/api/upload-background', {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.url || !/^\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)$/.test(result.url)) {
+        throw new Error(result.error || ('Upload failed (HTTP ' + response.status + ')'));
+      }
+      currentCustomSplitBg = "url('" + result.url + "')";
+      localStorage.setItem('bible_custom_split_bg_url', result.url);
+      syncState();
+      console.info('[Split BG] Server-hosted split background ready:', result.url);
+    } catch (error) {
+      console.error('[Split BG] Failed:', error);
+      alert('Hindi na-upload ang Split BG. ' + (error && error.message ? error.message : 'Pakisubukan muli.'));
+    } finally {
+      uploadSplitBtn.disabled = false;
+      uploadSplitBtn.textContent = oldLabel;
+      splitInput.value = '';
+    }
+  });
+
+  restoreSplitBtn.addEventListener('click', () => {
+    currentCustomSplitBg = "url('" + DEFAULT_SPLIT_BACKGROUND_URL + "')";
+    try { localStorage.setItem('bible_custom_split_bg_url', ''); } catch (e) {}
+    syncState();
+  });
+})();
 if (uploadImgBtn && bgImageInput) {
   uploadImgBtn.addEventListener('click', () => bgImageInput.click());
   bgImageInput.addEventListener('change', async (e) => {
@@ -1573,7 +1567,7 @@ function goToNextVerse(slotIdx) {
     }
   }
   loadSlotVerseData(slotIdx, true);
-  syncState(false, { onlySlotMonitorIndex: slotIdx });
+  syncState();
 }
 
 function goToPrevVerse(slotIdx) {
@@ -1607,7 +1601,7 @@ function goToPrevVerse(slotIdx) {
     }
   }
   loadSlotVerseData(slotIdx, true);
-  syncState(false, { onlySlotMonitorIndex: slotIdx });
+  syncState();
 }
 
 document.addEventListener('keydown', (e) => {
@@ -2420,36 +2414,6 @@ function doKeywordSearch() {
 
 // INITIALIZATION
 async function initWorkspace() {
-  // Read the server's current session snapshot before the normal startup sync
-  // can overwrite it with the default Genesis 1:1-4 slot positions.
-  let restoredSlots = null;
-  try {
-    const sessionResponse = await fetch('/api/live-session', { cache: 'no-store' });
-    if (sessionResponse.ok) {
-      const session = await sessionResponse.json();
-      const backup = session && session.localStorageBackup ? session.localStorageBackup : {};
-      const compactRaw = backup.bible_last_open_slots;
-      if (typeof compactRaw === 'string' && compactRaw) {
-        try {
-          const compact = JSON.parse(compactRaw);
-          if (compact && Array.isArray(compact.slots)) restoredSlots = compact.slots;
-        } catch (error) {}
-      }
-
-      // Upgrade path: older sessions saved bible_live_payload before the compact
-      // slot snapshot existed. Use that payload once, then the compact key is saved.
-      if (!restoredSlots && typeof backup.bible_live_payload === 'string') {
-        try {
-          const previousPayload = JSON.parse(backup.bible_live_payload);
-          const oldSlots = previousPayload.allSlots || previousPayload.slots;
-          if (Array.isArray(oldSlots)) restoredSlots = oldSlots;
-        } catch (error) {}
-      }
-    }
-  } catch (error) {
-    console.warn('Last-open verse memory is unavailable; using default slots.', error);
-  }
-
   try {
     const res = await fetch('../data/translations-manifest.json');
     translationsMetaList = await res.json();
@@ -2459,35 +2423,14 @@ async function initWorkspace() {
 
   const defaultId = translationsMetaList[0]?.id || '001';
   const defaultName = translationsMetaList[0]?.name || 'ANG DATING BIBLIA';
-  const validTranslationIds = new Set(translationsMetaList.map(item => String(item.id)));
-  const translationsToLoad = new Set([String(defaultId)]);
 
-  if (Array.isArray(restoredSlots)) {
-    restoredSlots.slice(0, 4).forEach(saved => {
-      const savedId = saved && saved.transId ? String(saved.transId) : String(defaultId);
-      if (validTranslationIds.has(savedId)) translationsToLoad.add(savedId);
-    });
-  }
-
-  // Load required translations before restoring any slot cursor.
-  await Promise.all(Array.from(translationsToLoad).map(id => ensureTranslationLoaded(id)));
+  await ensureTranslationLoaded(defaultId);
 
   for (let i = 0; i < 4; i++) {
-    const saved = Array.isArray(restoredSlots) ? (restoredSlots[i] || null) : null;
-    const savedId = saved && saved.transId ? String(saved.transId) : String(defaultId);
-    const transId = validTranslationIds.has(savedId) ? savedId : String(defaultId);
-    const translationMeta = translationsMetaList.find(item => String(item.id) === transId);
-
-    slots[i].transId = transId;
-    slots[i].versionName = (saved && (saved.versionName || saved.version)) || translationMeta?.name || defaultName;
-
-    const savedBookIndex = saved ? Number(saved.bookIndex) : 0;
-    slots[i].bookIndex = Number.isInteger(savedBookIndex) && savedBookIndex >= 0 ? savedBookIndex : 0;
-    slots[i].chapter = saved && saved.chapter ? String(saved.chapter) : '1';
-    slots[i].verse = saved && saved.verse ? String(saved.verse) : '1';
+    slots[i].transId = defaultId;
+    slots[i].versionName = defaultName;
     loadSlotVerseData(i, false);
   }
-
   updateWorkspaceUI();
   syncState();
   window._workspaceBooted = true;
@@ -2506,49 +2449,9 @@ function initOperatorSocket() {
     console.log('✓ Operator connected to WebSocket Server');
     syncState();
   };
-  window.liveOperatorSocket.onmessage = (event) => {
-    try {
-      const message = JSON.parse(event.data);
-      if (typeof window.__bibleHandleSlaveHubSocketMessage === 'function') {
-        window.__bibleHandleSlaveHubSocketMessage(message);
-      }
-    } catch (error) {}
-  };
   window.liveOperatorSocket.onclose = () => setTimeout(initOperatorSocket, 1500);
 }
 initOperatorSocket();
-
-// BBL_OPERATOR_OUTPUT_STATE_HEARTBEAT_V1
-(function installOperatorOutputStateHeartbeat() {
-  const HEARTBEAT_INTERVAL_MS = 5000;
-  let requestInFlight = false;
-
-  async function sendOutputStateHeartbeat() {
-    const state = window.__bibleLastOutputStatePayload;
-    if (requestInFlight || !state || !Array.isArray(state.slots)) return;
-    const mode = Number(state.displayMode);
-    if (!Number.isInteger(mode) || mode < 1 || mode > 4) return;
-
-    requestInFlight = true;
-    try {
-      await fetch('/api/slave-action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'OPERATOR_STATE_HEARTBEAT', state })
-      });
-    } catch (error) {
-      // The regular Operator sync and WebSocket reconnect remain the recovery paths.
-    } finally {
-      requestInFlight = false;
-    }
-  }
-
-  // A first heartbeat helps a newly restarted Render instance repopulate its
-  // in-memory snapshot; subsequent heartbeats refresh it without broadcasting
-  // unchanged states to viewers.
-  setTimeout(sendOutputStateHeartbeat, 1200);
-  setInterval(sendOutputStateHeartbeat, HEARTBEAT_INTERVAL_MS);
-})();
 
 
 // SAFE_OPERATOR_GUARD: suppress only rapid duplicate clicks on the SAME
@@ -2710,7 +2613,6 @@ initOperatorSocket();
 (function initMainOperatorSlaveHub() {
   const connectedPilots = { 0: null, 1: null, 2: null, 3: null };
   let lastProcessedActionId = 0;
-  let pilotQueuePollInFlight = false;
 
   const style = document.createElement('style');
   style.textContent = `
@@ -2814,20 +2716,6 @@ initOperatorSocket();
     }
   }
 
-  // BIBLE_SLOT_OPERATOR_NAV_EXEC_V1: make the source marker available only
-  // while the existing navigation function synchronously calls syncState().
-  function runSlotOperatorNavigation(action, slotIndex) {
-    const previous = window.__bibleSlotOperatorNavigation || null;
-    window.__bibleSlotOperatorNavigation = { slotIndex: Number(slotIndex), action };
-    try {
-      if (action === 'NEXT_VERSE') goToNextVerse(slotIndex);
-      else if (action === 'PREV_VERSE') goToPrevVerse(slotIndex);
-    } finally {
-      if (previous) window.__bibleSlotOperatorNavigation = previous;
-      else delete window.__bibleSlotOperatorNavigation;
-    }
-  }
-
   async function executeSlaveCommand(packet) {
     if (!packet) return;
     if (packet.actionId && packet.actionId <= lastProcessedActionId) return;
@@ -2858,9 +2746,9 @@ initOperatorSocket();
     if (packet.action === 'QUERY_VERSE' && packet.query) {
       parseAndLoadVerse(packet.query, sIdx);
     } else if (packet.action === 'NEXT_VERSE') {
-      runSlotOperatorNavigation('NEXT_VERSE', sIdx);
+      goToNextVerse(sIdx);
     } else if (packet.action === 'PREV_VERSE') {
-      runSlotOperatorNavigation('PREV_VERSE', sIdx);
+      goToPrevVerse(sIdx);
     } else if (packet.action === 'CHANGE_TRANS' && packet.transId) {
       await ensureTranslationLoaded(packet.transId);
       slots[sIdx].transId = packet.transId;
@@ -2884,35 +2772,14 @@ initOperatorSocket();
     }
   }
 
-  // BIBLE_BROADCAST_WEBSOCKET_MEMORY_V1: execute WebSocket-pushed commands now.
-  // The existing /api/pilots queue poll remains the recovery path after reconnects.
-  window.__bibleHandleSlaveHubSocketMessage = function(message) {
-    if (!message || message.type !== 'PILOT_LOCK_STATE') return;
-    if (message.pilots) {
-      const now = Date.now();
-      for (let i = 0; i < 4; i++) {
-        const pilot = message.pilots[i];
-        if (pilot && (now - pilot.lastSeen < 12000)) {
-          connectedPilots[i] = { name: pilot.name, lastSeen: pilot.lastSeen };
-        } else {
-          connectedPilots[i] = null;
-        }
-      }
-      renderPilotBadges();
-    }
-    if (message.packet) {
-      executeSlaveCommand(message.packet).catch(() => {});
-    }
-  };
-
-  // Poll /api/pilots every 600ms para may recovery path pa rin kapag naputol ang WebSocket.
-  // BBL_OPERATOR_SLAVE_POLL_SERIAL_GUARD_V1
+  // Poll /api/pilots every 600ms para kahit anong browser o Electron window ay laging kita ang Pilots & Actions
   async function pollPilotsAndQueue() {
-    if (pilotQueuePollInFlight) return;
-    pilotQueuePollInFlight = true;
     try {
-      const res = await fetch('/api/pilots?since=' + lastProcessedActionId, { cache: 'no-store' });
-      if (!res.ok) return;
+      let baseUrl = '';
+      if (window.location.protocol === 'file:') {
+        baseUrl = '';
+      }
+      const res = await fetch(baseUrl + '/api/pilots?since=' + lastProcessedActionId);
       const data = await res.json();
       if (data && data.pilots) {
         const now = Date.now();
@@ -2931,10 +2798,7 @@ initOperatorSocket();
           await executeSlaveCommand(cmd);
         }
       }
-    } catch (e) {
-    } finally {
-      pilotQueuePollInFlight = false;
-    }
+    } catch (e) {}
   }
 
   setInterval(pollPilotsAndQueue, 600);
