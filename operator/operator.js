@@ -12,6 +12,41 @@ let isMouseDown = false;
 let dragSlotIdx = null;
 let dragStartWordIdx = null;
 let dragTargetState = true;
+
+// Output display order is separate from logical verse slots.
+const DEFAULT_OUTPUT_SLOT_ORDER = Object.freeze([0, 1, 2, 3]);
+const OUTPUT_SLOT_ORDER_STORAGE_KEY = 'bible_output_slot_order';
+
+function normalizeOutputSlotOrder(value) {
+  const source = Array.isArray(value) ? value : DEFAULT_OUTPUT_SLOT_ORDER;
+  const normalized = [];
+  source.forEach(raw => {
+    const index = Number(raw);
+    if (Number.isInteger(index) && index >= 0 && index < 4 && !normalized.includes(index)) normalized.push(index);
+  });
+  DEFAULT_OUTPUT_SLOT_ORDER.forEach(index => {
+    if (!normalized.includes(index)) normalized.push(index);
+  });
+  return normalized;
+}
+
+function readOutputSlotOrder() {
+  try {
+    const stored = localStorage.getItem(OUTPUT_SLOT_ORDER_STORAGE_KEY);
+    if (stored) return normalizeOutputSlotOrder(JSON.parse(stored));
+    const payload = JSON.parse(localStorage.getItem('bible_live_payload') || '{}');
+    return normalizeOutputSlotOrder(payload.outputSlotOrder);
+  } catch (_) {
+    return DEFAULT_OUTPUT_SLOT_ORDER.slice();
+  }
+}
+
+let outputSlotOrder = readOutputSlotOrder();
+let draggedCardSlot = null;
+
+function isSlotVisibleOnOutput(slotIndex) {
+  return outputSlotOrder.slice(0, outputDisplayMode).includes(slotIndex);
+}
 const DEFAULT_BACKGROUND_URL = '/images/2024Background.webp';
 const DEFAULT_SPLIT_BACKGROUND_URL = '/images/Bible%20BG.jpg';
 let currentCustomBg = "url('" + DEFAULT_BACKGROUND_URL + "')";
@@ -415,6 +450,8 @@ function syncState(forcePreviewAnim, options) {
 
   const payload = {
     displayMode: outputDisplayMode,
+    // Keep logical slot data fixed; Output applies this display-only ordering map.
+    outputSlotOrder: outputSlotOrder.slice(),
     slots: serializedSlots,
     allSlots: serializedSlots,
     reference: serializedSlots[0].reference,
@@ -530,7 +567,7 @@ function updateSlotHeaderMeta(slotIdx) {
 
   if (titleEl) titleEl.textContent = 'Slot ' + (slotIdx + 1) + ': ' + (s.reference || 'GENESIS 1:1');
 
-  const isLiveOnOutput = slotIdx < outputDisplayMode;
+  const isLiveOnOutput = isSlotVisibleOnOutput(slotIdx);
   if (badgeEl) {
     badgeEl.className = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     badgeEl.textContent = isLiveOnOutput ? '● LIVE' : '● STAGING';
@@ -555,11 +592,41 @@ function updateWorkspaceUI() {
 
 // Display mode only changes which slots are marked LIVE/STAGING. Keep this
 // update narrow so selecting a layout does not touch monitor DOM or focus UI.
+function applyOperatorSlotCardOrder() {
+  const workspace = document.getElementById('workspaceGrid');
+  if (!workspace) return;
+
+  const cards = Array.from(workspace.children)
+    .filter(el => el.classList && el.classList.contains('slot-card'));
+
+  if (cards.length !== 4) return;
+
+  const desiredOrder = normalizeOutputSlotOrder(outputSlotOrder);
+  const currentOrder = cards.map(card => Number(card.dataset.slot));
+
+  if (currentOrder.every((slot, index) => slot === desiredOrder[index])) {
+    return;
+  }
+
+  const cardsBySlot = new Map(
+    cards.map(card => [Number(card.dataset.slot), card])
+  );
+
+  desiredOrder.forEach(slot => {
+    const card = cardsBySlot.get(slot);
+    if (card) workspace.appendChild(card);
+  });
+}
+
 function updateOutputLiveBadges() {
+  applyOperatorSlotCardOrder();
+  const fullModePill = document.querySelector('.mode-pill[data-mode="1"]');
+  if (fullModePill) fullModePill.textContent = '1 Full (Slot ' + (outputSlotOrder[0] + 1) + ' Live)';
+
   for (let i = 0; i < 4; i++) {
     const badgeEl = document.getElementById('slotBadge' + i);
     if (!badgeEl) continue;
-    const isLiveOnOutput = i < outputDisplayMode;
+    const isLiveOnOutput = isSlotVisibleOnOutput(i);
     const nextClass = 'slot-badge ' + (isLiveOnOutput ? 'live' : 'staging');
     const nextText = isLiveOnOutput ? '● LIVE' : '● STAGING';
     if (badgeEl.className !== nextClass) badgeEl.className = nextClass;
@@ -1036,7 +1103,7 @@ document.addEventListener('mouseup', () => {
   dragStartWordIdx = null;
 });
 
-// SLOT CARD CLICK & DRAG TO SWAP
+// SLOT CARD DRAG: reorder Output positions only; logical verse assignments never move.
 document.querySelectorAll('.slot-card').forEach(card => {
   const idx = parseInt(card.dataset.slot, 10);
   card.addEventListener('click', () => focusSlot(idx));
@@ -1044,27 +1111,58 @@ document.querySelectorAll('.slot-card').forEach(card => {
   card.addEventListener('dragstart', (e) => {
     draggedCardSlot = idx;
     e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', String(idx)); } catch (_) {}
   });
   card.addEventListener('dragover', (e) => {
     e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
     card.classList.add('drag-over');
   });
   card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
   card.addEventListener('drop', (e) => {
     e.preventDefault();
     card.classList.remove('drag-over');
-    if (draggedCardSlot === null || draggedCardSlot === idx) return;
-
-    const temp = { ...slots[draggedCardSlot], highlighted: new Set(slots[draggedCardSlot].highlighted) };
-    slots[draggedCardSlot] = { ...slots[idx], highlighted: new Set(slots[idx].highlighted) };
-    slots[idx] = temp;
-
-    renderSlotCanvas(draggedCardSlot);
-    renderSlotCanvas(idx);
-    focusSlot(idx);
-    syncState();
+    const sourceSlot = draggedCardSlot;
     draggedCardSlot = null;
+    if (sourceSlot === null || sourceSlot === idx) return;
+
+    const fromPosition = outputSlotOrder.indexOf(sourceSlot);
+    const toPosition = outputSlotOrder.indexOf(idx);
+    if (fromPosition < 0 || toPosition < 0 || fromPosition === toPosition) return;
+
+    const nextOrder = outputSlotOrder.slice();
+    const movedSlot = nextOrder.splice(fromPosition, 1)[0];
+    nextOrder.splice(toPosition, 0, movedSlot);
+    outputSlotOrder = normalizeOutputSlotOrder(nextOrder);
+
+    try { localStorage.setItem(OUTPUT_SLOT_ORDER_STORAGE_KEY, JSON.stringify(outputSlotOrder)); } catch (_) {}
+    // No slot object swap, verse reload, or focused-slot change.
+    updateOutputLiveBadges();
+    syncState(false, { skipOperatorMonitorSync: true });
   });
+  card.addEventListener('dragend', () => {
+    draggedCardSlot = null;
+    document.querySelectorAll('.slot-card.drag-over').forEach(el => el.classList.remove('drag-over'));
+  });
+});
+
+// Reset Output's display-order map only. Verse assignments remain untouched.
+const resetOutputOrderBtn = document.getElementById('resetOutputOrderBtn');
+if (resetOutputOrderBtn) {
+  resetOutputOrderBtn.addEventListener('click', () => {
+    outputSlotOrder = DEFAULT_OUTPUT_SLOT_ORDER.slice();
+    try { localStorage.setItem(OUTPUT_SLOT_ORDER_STORAGE_KEY, JSON.stringify(outputSlotOrder)); } catch (_) {}
+    updateOutputLiveBadges();
+    syncState(false, { skipOperatorMonitorSync: true });
+  });
+}
+
+window.addEventListener('bbl-live-storage-hydrated', () => {
+  const hydratedOrder = readOutputSlotOrder();
+  if (hydratedOrder.join(',') === outputSlotOrder.join(',')) return;
+  outputSlotOrder = hydratedOrder;
+  updateOutputLiveBadges();
+  syncState(false, { skipOperatorMonitorSync: true });
 });
 
 // MINI PREV / NEXT BUTTONS
@@ -2432,6 +2530,7 @@ async function initWorkspace() {
     loadSlotVerseData(i, false);
   }
   updateWorkspaceUI();
+  updateOutputLiveBadges();
   syncState();
   window._workspaceBooted = true;
   console.log("✓ Bible Operator Panel ready!");
@@ -2718,6 +2817,11 @@ initOperatorSocket();
 
   async function executeSlaveCommand(packet) {
     if (!packet) return;
+
+    const allowedSlaveActions = [
+      'NEXT_VERSE', 'PREV_VERSE', 'CHANGE_TRANS'
+    ];
+    if (!allowedSlaveActions.includes(packet.action)) return;
     if (packet.actionId && packet.actionId <= lastProcessedActionId) return;
     if (packet.actionId) lastProcessedActionId = packet.actionId;
 
@@ -2738,10 +2842,6 @@ initOperatorSocket();
       renderPilotBadges();
     }
 
-    if (packet.action === 'JOIN') {
-      syncState();
-      return;
-    }
 
     if (packet.action === 'QUERY_VERSE' && packet.query) {
       parseAndLoadVerse(packet.query, sIdx);
@@ -2772,36 +2872,56 @@ initOperatorSocket();
     }
   }
 
-  // Poll /api/pilots every 600ms para kahit anong browser o Electron window ay laging kita ang Pilots & Actions
+  // Serialized fast polling for pilot presence and verse commands.
+  let slaveQueuePollInFlight = false;
+
   async function pollPilotsAndQueue() {
+    if (slaveQueuePollInFlight) return;
+    slaveQueuePollInFlight = true;
+
     try {
-      let baseUrl = '';
-      if (window.location.protocol === 'file:') {
-        baseUrl = '';
-      }
-      const res = await fetch(baseUrl + '/api/pilots?since=' + lastProcessedActionId);
+      const res = await fetch(
+        '/api/pilots?since=' + lastProcessedActionId,
+        { cache: 'no-store' }
+      );
+
+      if (!res.ok) return;
+
       const data = await res.json();
+
       if (data && data.pilots) {
         const now = Date.now();
+
         for (let i = 0; i < 4; i++) {
           const p = data.pilots[i];
-          if (p && (now - p.lastSeen < 12000)) {
-            connectedPilots[i] = { name: p.name, lastSeen: p.lastSeen };
+
+          if (p && now - p.lastSeen < 12000) {
+            connectedPilots[i] = {
+              name: p.name,
+              lastSeen: p.lastSeen
+            };
           } else {
             connectedPilots[i] = null;
           }
         }
+
         renderPilotBadges();
       }
+
       if (data && Array.isArray(data.queue)) {
         for (const cmd of data.queue) {
           await executeSlaveCommand(cmd);
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn('Slave command polling failed:', e);
+    } finally {
+      slaveQueuePollInFlight = false;
+    }
   }
 
-  setInterval(pollPilotsAndQueue, 600);
+  pollPilotsAndQueue();
+  setInterval(pollPilotsAndQueue, 100);
 })();
 // === MULTI-USER SLAVE HUB END ===
 

@@ -134,7 +134,17 @@ require('http').createServer = function(requestListener) {
   }
   setInterval(cleanupExpiredPilots, 2500);
 
+  const SLAVE_ALLOWED_ACTIONS = new Set([
+    'JOIN', 'LEAVE', 'HEARTBEAT',
+    'NEXT_VERSE', 'PREV_VERSE', 'CHANGE_TRANS'
+  ]);
+
   function processSlavePacket(pkt, broadcastFn) {
+    if (!pkt || pkt.type !== 'SLAVE_SLOT_PACKET' ||
+        !SLAVE_ALLOWED_ACTIONS.has(pkt.action)) {
+      return { locked: false, ignored: true, pilots: global.__activeSlotPilots };
+    }
+
     // BIBLE_SERVER_SLAVE_PACKET_IDEMPOTENCY_V1
     // A single click may be retried or arrive through both supported transports.
     // De-duplicate only identical packet IDs; separate rapid clicks remain valid.
@@ -192,19 +202,14 @@ require('http').createServer = function(requestListener) {
       }
     }
 
-    if (pkt.action && pkt.action !== 'HEARTBEAT') {
+    // Presence events never enter the verse-command queue.
+    if (['NEXT_VERSE', 'PREV_VERSE', 'CHANGE_TRANS'].includes(pkt.action)) {
       pkt.actionId = ++global.__slaveActionSeq;
       global.__slaveActionQueue.push(pkt);
       if (global.__slaveActionQueue.length > 80) global.__slaveActionQueue.shift();
     }
 
-    if (broadcastFn) {
-      broadcastFn(JSON.stringify({
-        type: 'PILOT_LOCK_STATE',
-        pilots: global.__activeSlotPilots,
-        packet: (pkt.action && pkt.action !== 'HEARTBEAT') ? pkt : null
-      }));
-    }
+
 
     return { locked: false, pilots: global.__activeSlotPilots };
   }

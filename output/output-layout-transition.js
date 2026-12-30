@@ -72,22 +72,12 @@
   const style = document.createElement('style');
   style.id = STYLE_ID;
   style.textContent = `
-    /*
-     * The FLIP engine is the ONLY owner of layout movement while a mode switch
-     * is running. output.html also gives #multiSlotStage a CSS transform
-     * transition (0.4s). If that stage transition remains enabled, the browser
-     * interpolates the mode-specific zoom/pan at the same time as FLIP measures
-     * and moves the canvases. That creates mismatched rects and the apparent
-     * duplicate/ghost verse-box flicker, especially when entering/leaving mode-2.
-     * Disable transitions on the stage itself as well as its tile/canvas nodes.
-     */
-    #multiSlotStage[data-layout-animating="true"],
+    /* Per-frame canvas transforms are owned by the FLIP animator. */
     #multiSlotStage[data-layout-animating="true"] > .render-box,
     #multiSlotStage[data-layout-animating="true"] > .render-box > .slot-canvas {
       transition: none !important;
     }
     @media (prefers-reduced-motion: reduce) {
-      #multiSlotStage[data-layout-animating="true"],
       #multiSlotStage[data-layout-animating="true"] > .render-box,
       #multiSlotStage[data-layout-animating="true"] > .render-box > .slot-canvas {
         transition: none !important;

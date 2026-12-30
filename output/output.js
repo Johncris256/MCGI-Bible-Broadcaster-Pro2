@@ -1,4 +1,19 @@
 let lastReceivedData = null;
+
+function getOrderedOutputSlotEntries(slots, requestedOrder) {
+  if (!Array.isArray(slots) || slots.length === 0) return [];
+  const validOrder = [];
+  if (Array.isArray(requestedOrder)) {
+    requestedOrder.forEach(raw => {
+      const index = Number(raw);
+      if (Number.isInteger(index) && index >= 0 && index < slots.length && !validOrder.includes(index)) validOrder.push(index);
+    });
+  }
+  for (let index = 0; index < slots.length; index++) {
+    if (!validOrder.includes(index)) validOrder.push(index);
+  }
+  return validOrder.map(logicalSlotIndex => ({ logicalSlotIndex, slotData: slots[logicalSlotIndex] }));
+}
 const DEFAULT_LENGTH_FONT_SIZES = [100, 88, 88, 79, 74, 70, 67, 66, 60, 58, 58, 27, 27, 24];
 const VERSE_LENGTH_RANGES = [
   [1,50],[51,100],[101,150],[151,200],[201,250],[251,300],[301,350],
@@ -552,7 +567,17 @@ window.addEventListener('resize', () => {
 }, { passive: true });
 
 function renderOutputState(data) {
-  if (!data) return;
+  // Output accepts complete four-slot Operator states only.
+  // Pilot events, join notifications and other messages are ignored.
+  if (
+    !data ||
+    !Array.isArray(data.slots) ||
+    data.slots.length !== 4 ||
+    !Number.isInteger(Number(data.displayMode)) ||
+    Number(data.displayMode) < 1 ||
+    Number(data.displayMode) > 4
+  ) return;
+
   lastReceivedData = data;
 
   const backgroundValue = (typeof data.bg === 'string' && data.bg)
@@ -606,9 +631,10 @@ function renderOutputState(data) {
   fitOutputStageTo16x9(stage, outerMargin, displayMode);
   applyModeFramingAdjustment(stage, displayMode, s.modeAdjustments);
 
-  const slotsList = Array.isArray(data.slots) && data.slots.length > 0
-    ? data.slots.slice(0, displayMode)
-    : [];
+  // Reorder only rendered positions. The source data.slots array remains in
+  // logical Slot 1-4 order so Slot Operators keep their original verse ownership.
+  const slotsList = getOrderedOutputSlotEntries(data.slots, data.outputSlotOrder)
+    .slice(0, displayMode);
 
   while (stage.children.length > slotsList.length) stage.removeChild(stage.lastChild);
   while (stage.children.length < slotsList.length) {
@@ -632,9 +658,13 @@ function renderOutputState(data) {
     stage.appendChild(box);
   }
 
-  slotsList.forEach((slotData, sIdx) => {
+  slotsList.forEach((slotEntry, sIdx) => {
+    const slotData = slotEntry.slotData;
+    const logicalSlotIndex = slotEntry.logicalSlotIndex;
     const boxEl = stage.children[sIdx];
+    // slotBox remains the physical Output tile index used by FLIP ghost bookkeeping.
     boxEl.dataset.slotBox = String(sIdx);
+    boxEl.dataset.logicalSlot = String(logicalSlotIndex);
     const canvasEl = boxEl.querySelector('.slot-canvas');
     if (canvasEl) {
       canvasEl.style.padding = `${pad}px ${pad + 8}px`;

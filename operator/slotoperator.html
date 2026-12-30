@@ -2,65 +2,6 @@
 <html lang="tl">
 <head>
 <script>
-/* LIVE-MEMORY-CLIENT-SYNC */
-(function() {
-  const origSetItem = Storage.prototype.setItem;
-  let pendingBatch = {};
-  let sendTimer = null;
-
-  // 1. HYDRATE ONCE: Pagka-bukas o pag-refresh lang ng page kukunin ang Server Memory!
-  window.addEventListener('DOMContentLoaded', () => {
-    fetch('/api/live-session')
-      .then(r => r.json())
-      .then(session => {
-        if (!session || !session.localStorageBackup) return;
-        window.__APPLYING_REMOTE_STORAGE__ = true;
-        let lastKey = null, lastVal = null;
-        for (const [k, v] of Object.entries(session.localStorageBackup)) {
-          if (localStorage.getItem(k) !== v) {
-            try { origSetItem.call(localStorage, k, v); } catch (e) {}
-            lastKey = k;
-            lastVal = v;
-          }
-        }
-        if (lastKey !== null) {
-          window.dispatchEvent(new StorageEvent('storage', {
-            key: lastKey,
-            newValue: lastVal,
-            storageArea: window.localStorage
-          }));
-        }
-        window.__APPLYING_REMOTE_STORAGE__ = false;
-      })
-      .catch(() => {});
-  });
-
-  // 2. WRITE-BEHIND: Tahimik na i-save sa Server Memory ang iniwan ng Operator
-  // Walang pabalik na SSE StorageEvent loop para hindi mag-double trigger ang animations!
-  Storage.prototype.setItem = function(key, value) {
-    const strVal = String(value);
-    const prevVal = this.getItem(key);
-    origSetItem.apply(this, arguments);
-
-    if (this === window.localStorage && !window.__APPLYING_REMOTE_STORAGE__) {
-      if (prevVal === strVal) return;
-      pendingBatch[key] = strVal;
-      clearTimeout(sendTimer);
-      sendTimer = setTimeout(() => {
-        const batchToSend = pendingBatch;
-        pendingBatch = {};
-        fetch('/api/live-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ batch: batchToSend })
-        }).catch(() => {});
-      }, 100);
-    }
-  };
-})();
-</script>
-
-<script>
 /* WEB-LINK-INTERCEPTOR */
 (function() {
   const cleanUrl = (u) => {
@@ -504,7 +445,7 @@
     .slot-monitor-reference-container {
       flex: 0 0 auto;
       text-align: left;
-      padding-left: 20px;
+      padding-left: 50px;
       margin-bottom: 25px;
     }
     .slot-monitor-reference-title {
@@ -514,11 +455,11 @@
       line-height: 1.15;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: -1.7px;
+      letter-spacing: 1px;
       text-shadow: 2px 3px 6px rgba(0,0,0,.85), 0 1px 3px rgba(0,0,0,.9);
       white-space: normal;
-      pointer-events: auto;
-      cursor: pointer;
+      pointer-events: none;
+      cursor: default;
     }
     .slot-monitor-version-subtitle {
       color: #FFFF00;
@@ -528,7 +469,7 @@
       font-weight: 400;
       font-style: italic;
       text-transform: uppercase;
-      letter-spacing: -1.1px;
+      letter-spacing: .8px;
       margin-top: 2px;
       text-shadow: 2px 3px 6px rgba(0,0,0,.85), 0 1px 3px rgba(0,0,0,.9);
     }
@@ -562,7 +503,8 @@
     .slot-monitor-verse-text .space-span {
       display: inline;
       padding: 2px 0;
-      border-radius: 3px;
+      border-radius: 4px;
+      transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
       text-shadow: 2px 3px 6px rgba(0,0,0,.85), 0 1px 3px rgba(0,0,0,.9);
     }
     .slot-monitor-verse-text .word-span.highlighted {
@@ -621,10 +563,10 @@
       border-radius: 8px;
       padding: 8px 10px;
       margin-bottom: 6px;
-      cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
+      cursor: default;
+      transition: none;
     }
-    .history-item:hover { background: #334155; border-color: #38bdf8; }
+    .history-item:hover { background: #1e293b; border-color: #334155; }
     .history-item-top {
       display: flex;
       justify-content: space-between;
@@ -737,7 +679,7 @@
     .ctx-sub-option:hover { background: #1e293b; color: #38bdf8; }
     .ctx-sub-option.active-trans { color: #facc15; font-weight: 700; background: rgba(250, 204, 21, 0.08); }
   </style>
-<meta name="slot-operator-output-preview" content="2026-11-13-output-preview-v1">
+<meta name="slot-operator-output-preview" content="2026-12-31-slave-control-v2">
 </head>
 <body>
   <!-- LOGIN GATE MODAL -->
@@ -778,15 +720,13 @@
       <span class="operator-pill" id="activeOperatorBadge"><span class="conn-dot"></span>👤 Pilot: ---</span>
     </div>
     <div style="font-size:12px; color:#94a3b8;">
-      🔒 <b>Slave Mode:</b> Verse, Next/Back, Translation & History Only
+      🔒 <b>Slave Mode:</b> Next / Back & Translation Only
     </div>
     <button type="button" id="logoutSlotBtn" class="ctrl-btn" style="padding:5px 12px; font-size:12px; border-color:#ef4444; color:#fca5a5;">Change Slot / Logout</button>
   </header>
 
-  <!-- VERSE & TRANSLATION CONTROLS -->
+  <!-- LIMITED SLAVE CONTROLS: NEXT / BACK / TRANSLATION -->
   <section class="slave-controls">
-    <input type="text" id="verseInput" placeholder="I-type: jn 3;16 & Enter">
-    <button type="button" id="loadVerseBtn" class="ctrl-btn primary">Load Verse</button>
     <button type="button" id="prevBtn" class="ctrl-btn" title="Left Arrow">◀ Back</button>
     <button type="button" id="nextBtn" class="ctrl-btn" title="Right Arrow">Next ▶</button>
     <select id="transSelect">
@@ -809,7 +749,7 @@
             <div class="slot-monitor-stage" id="slotMonitorStage">
               <div class="slot-monitor-content">
                 <div class="slot-monitor-reference-container">
-                  <div class="slot-monitor-reference-title" id="dispRef" title="Click para mag-type ng verse o Right-Click para sa menu">GENESIS 1:1</div>
+                  <div class="slot-monitor-reference-title" id="dispRef" title="Right-click para sa Next/Back at Translation controls">GENESIS 1:1</div>
                   <div class="slot-monitor-version-subtitle" id="dispVer">ANG DATING BIBLIA</div>
                 </div>
                 <div class="slot-monitor-verse-container" id="slotMonitorVerseContainer">
@@ -825,7 +765,7 @@
     <!-- VERSE HISTORY PANEL -->
     <aside class="history-panel" id="historySidePanel">
       <div class="history-header">
-        <span>📜 Slot Verse History (<span id="histCount">0</span>)</span>
+        <span>📜 Slot Verse History — Read Only (<span id="histCount">0</span>)</span>
         <button type="button" id="clearHistBtn" class="clear-hist-btn">Clear</button>
       </div>
       <div class="history-search-box">
@@ -838,19 +778,11 @@
   </main>
 
   <footer class="slave-footer">
-    Tip: Mag-<b>Right Click</b> sa Verse Card para sa <b>Change Verse, Translation, at History menu</b>. Gamitin ang <b>◀ / ▶</b> arrow keys para lumipat ng talata.
+    Slave controls: <b>◀ Back</b>, <b>Next ▶</b>, at <b>Translation</b> lamang. Gamitin din ang <b>◀ / ▶</b> arrow keys para lumipat ng talata.
   </footer>
 
   <!-- RIGHT-CLICK CONTEXT MENU -->
   <div class="slot-ctx-menu" id="slaveCtxMenu">
-    <div class="ctx-item" id="ctxChangeVerse">
-      <div class="ctx-item-left">
-        <span class="ctx-icon">✏️</span>
-        <span>Change Verse</span>
-      </div>
-      <span class="ctx-shortcut">Enter</span>
-    </div>
-
     <div class="ctx-item" id="ctxPrevVerse">
       <div class="ctx-item-left">
         <span class="ctx-icon">◀</span>
@@ -881,16 +813,6 @@
       </div>
     </div>
 
-    <div class="ctx-item has-sub" id="ctxHistoryMenu">
-      <div class="ctx-item-left">
-        <span class="ctx-icon">🕒</span>
-        <span>History</span>
-      </div>
-      <span class="ctx-arrow">▶</span>
-      <div class="ctx-submenu" id="ctxHistorySubmenu">
-        <div class="ctx-sub-list" id="ctxHistorySubList"></div>
-      </div>
-    </div>
   </div>
 
   <script>
@@ -1000,8 +922,6 @@
     const activeOperatorBadge = document.getElementById('activeOperatorBadge');
     const logoutSlotBtn = document.getElementById('logoutSlotBtn');
 
-    const verseInput = document.getElementById('verseInput');
-    const loadVerseBtn = document.getElementById('loadVerseBtn');
     const prevBtn = document.getElementById('prevBtn');
     const nextBtn = document.getElementById('nextBtn');
     const transSelect = document.getElementById('transSelect');
@@ -1019,7 +939,7 @@
     const slotMonitorVerseContainer = document.getElementById('slotMonitorVerseContainer');
     let latestOutputPayload = null;
     let slotPreviewResizeObserver = null;
-    const SLOT_PREVIEW_DEFAULT_LENGTH_FONTS = [100, 88, 88, 79, 74, 70, 67, 66, 60, 58, 58, 27, 27, 24];
+    const SLOT_PREVIEW_DEFAULT_LENGTH_FONTS = [100, 89, 85, 76, 72, 66, 67, 66, 60, 58, 58, 27, 27, 24];
 
     function fitSlotOperatorPreviewFrame() {
       if (!slavePreviewViewport || !slotMonitorFrame || !slotMonitorVirtual) return;
@@ -1054,7 +974,7 @@
 
     function setSlotOperatorPreviewBackground(bgValue) {
       if (!slotMonitorBackground) return;
-      const value = (typeof bgValue === 'string' && bgValue) ? bgValue : "url('/images/Bible%20BG.jpg')";
+      const value = (typeof bgValue === 'string' && bgValue) ? bgValue : "url('/images/2024Background.webp')";
       slotMonitorBackground.style.backgroundImage = 'none';
       slotMonitorBackground.style.backgroundColor = '#0757b8';
       slotMonitorBackground.dataset.bgType = 'default';
@@ -1077,6 +997,96 @@
         return;
       }
       slotMonitorBackground.style.backgroundColor = value;
+    }
+
+
+    function normalizeSlotOperatorSplitBackground(value) {
+      const fallback = "url('/images/Bible%20BG.jpg')";
+      if (typeof value !== 'string') return fallback;
+
+      const match = value.match(
+        /^url\(\s*(['"]?)(\/uploads\/backgrounds\/[a-f0-9]{32}\.(?:jpg|png|gif|webp|bmp)|\/images\/Bible%20BG\.jpg)\1\s*\)$/i
+      );
+
+      return match ? `url("${match[2]}")` : fallback;
+    }
+
+    function slotOperatorHexToRgba(hex, alpha) {
+      const match = String(hex || '').match(/^#([0-9a-f]{6})$/i);
+      if (!match) return `rgba(10, 25, 60, ${alpha})`;
+
+      const value = match[1];
+
+      return `rgba(
+        ${parseInt(value.slice(0, 2), 16)},
+        ${parseInt(value.slice(2, 4), 16)},
+        ${parseInt(value.slice(4, 6), 16)},
+        ${alpha}
+      )`;
+    }
+
+    function getSlotOperatorMultiplyFillColor(intensity) {
+      const raw = Number.parseFloat(intensity);
+      const strength = Math.min(
+        300,
+        Math.max(100, Number.isFinite(raw) ? raw : 200)
+      ) / 100;
+
+      const base = [0x84, 0x99, 0xB8];
+
+      return '#' + base.map(channel =>
+        Math.round(255 * Math.pow(channel / 255, strength))
+          .toString(16)
+          .padStart(2, '0')
+      ).join('').toUpperCase();
+    }
+
+    function applySlotOperatorSplitBackground(stage, splitBgValue, settings) {
+      if (!stage) return;
+
+      const s = settings || {};
+
+      const opacityRaw = Number.parseInt(s.verseBoxOpacity ?? 100, 10);
+      const opacity = Math.min(
+        100,
+        Math.max(0, Number.isFinite(opacityRaw) ? opacityRaw : 100)
+      ) / 100;
+
+      const mode = ['default', 'multiply', 'darken'].includes(s.verseBoxBlendMode)
+        ? s.verseBoxBlendMode
+        : 'multiply';
+
+      const intensityRaw = Number.parseInt(s.verseBoxMultiplyIntensity ?? 200, 10);
+      const intensity = Math.min(
+        300,
+        Math.max(100, Number.isFinite(intensityRaw) ? intensityRaw : 200)
+      );
+
+      const fill = mode === 'multiply'
+        ? getSlotOperatorMultiplyFillColor(intensity)
+        : (mode === 'darken' ? '#243B5E' : '#0A193C');
+
+      const layers = [];
+
+      if (!s.hideBoxBg && opacity > 0) {
+        const tint = slotOperatorHexToRgba(fill, opacity);
+        layers.push(`linear-gradient(${tint}, ${tint})`);
+      }
+
+      layers.push(normalizeSlotOperatorSplitBackground(splitBgValue));
+
+      const blend = mode === 'default' ? 'normal' : mode;
+
+      stage.style.setProperty('background-image', layers.join(', '), 'important');
+      stage.style.setProperty('background-color', 'transparent', 'important');
+      stage.style.setProperty('background-size', layers.map(() => 'cover').join(', '), 'important');
+      stage.style.setProperty('background-position', layers.map(() => 'center center').join(', '), 'important');
+      stage.style.setProperty('background-repeat', layers.map(() => 'no-repeat').join(', '), 'important');
+      stage.style.setProperty(
+        'background-blend-mode',
+        layers.length > 1 ? `${blend}, normal` : 'normal',
+        'important'
+      );
     }
 
     function getSlotPreviewLengthFontSize(textValue, settings) {
@@ -1104,7 +1114,7 @@
       // may still reduce it to keep the verse inside this preview box.
       const effectiveMax = getSlotPreviewLengthFontSize(dispBody.textContent, settings);
       const letterSpacing = Number.isFinite(Number(composition.letterSpacing)) ? Math.min(10, Math.max(-2, Number(composition.letterSpacing))) : 0;
-      const lineHeight = Number.isFinite(Number(composition.lineSpacing)) ? Math.min(2.5, Math.max(.8, Number(composition.lineSpacing))) : 1.20;
+      const lineHeight = Number.isFinite(Number(composition.lineSpacing)) ? Math.min(2.5, Math.max(.8, Number(composition.lineSpacing))) : 1.55;
       dispBody.style.letterSpacing = letterSpacing + 'px';
       dispBody.style.lineHeight = String(lineHeight);
       dispBody.style.width = '100%';
@@ -1125,17 +1135,6 @@
       dispBody.style.fontSize = best + 'px';
     }
 
-    // BBL_SLOT_PREVIEW_FIT_FRAME_COALESCE_V1: multiple rapid verse changes in
-    // one browser frame need only one expensive text-measurement pass.
-    let slotPreviewTextFitFrame = 0;
-    function scheduleSlotOperatorPreviewTextFit() {
-      if (slotPreviewTextFitFrame) return;
-      slotPreviewTextFitFrame = requestAnimationFrame(() => {
-        slotPreviewTextFitFrame = 0;
-        fitSlotOperatorPreviewText();
-      });
-    }
-
     function renderSlotOperatorPreviewWords() {
       if (!dispBody) return;
       dispBody.innerHTML = '';
@@ -1153,7 +1152,7 @@
           dispBody.appendChild(space);
         }
       });
-      scheduleSlotOperatorPreviewTextFit();
+      requestAnimationFrame(fitSlotOperatorPreviewText);
     }
 
     function syncSlotOperatorOutputPreview(payload) {
@@ -1163,33 +1162,48 @@
       const fonts = data.fonts || {};
       const modes = settings.modeAdjustments || {};
       const composition = modes[1] || modes['1'] || {};
-      const marginRaw = Number.parseFloat(composition.screenMargin ?? settings.screenMargin ?? 39);
-      const margin = Math.min(120, Math.max(0, Number.isFinite(marginRaw) ? marginRaw : 39));
-      const availableWidth = Math.max(1, 1920 - margin * 2);
-      const availableHeight = Math.max(1, 1080 - margin * 2);
-      const stageWidth = Math.max(1, Math.min(availableWidth, availableHeight * 16 / 9));
-      const stageHeight = stageWidth * 9 / 16;
+      // Match Operator's native 1920x1080 canvas. Do not shrink the
+      // canvas itself: scale the complete composition so text wrapping,
+      // reference spacing and verse fitting stay identical.
+      const marginRaw = Number.parseFloat(
+        composition.screenMargin ?? settings.screenMargin ?? 39
+      );
+      const margin = Math.min(
+        120,
+        Math.max(0, Number.isFinite(marginRaw) ? marginRaw : 39)
+      );
+
+      const safeWidth = Math.max(1, 1920 - margin * 2);
+      const safeHeight = Math.max(1, 1080 - margin * 2);
+      const marginScale = Math.min(
+        safeWidth / 1920,
+        safeHeight / 1080,
+        1
+      );
+
       if (slotMonitorStage) {
-        slotMonitorStage.style.width = stageWidth + 'px';
-        slotMonitorStage.style.height = stageHeight + 'px';
-        slotMonitorStage.style.left = ((1920 - stageWidth) / 2) + 'px';
-        slotMonitorStage.style.top = ((1080 - stageHeight) / 2) + 'px';
+        slotMonitorStage.style.width = '1920px';
+        slotMonitorStage.style.height = '1080px';
+        slotMonitorStage.style.left = '0px';
+        slotMonitorStage.style.top = margin + 'px';
       }
 
-      // The preview is one independent 16:9 slot canvas, just like the four
-      // mini-monitors in the Main Operator. Output's 2/3/4 grid transform is
-      // intentionally not applied to this isolated slot preview.
+      // This is the same 1 Full composition framing used by the four
+      // Operator mini-monitors. The Output grid transform is not applied.
       const framing = modes[1] || modes['1'] || {};
       const zoomX = Math.min(1.5, Math.max(.5, (Number.isFinite(Number(framing.zoomX)) ? Number(framing.zoomX) : 100) / 100));
       const zoomY = Math.min(1.5, Math.max(.5, (Number.isFinite(Number(framing.zoomY)) ? Number(framing.zoomY) : 100) / 100));
       const panX = Math.min(400, Math.max(-400, Number.isFinite(Number(framing.panX)) ? Number(framing.panX) : 0));
       const panY = Math.min(400, Math.max(-400, Number.isFinite(Number(framing.panY)) ? Number(framing.panY) : 0));
+
       if (slotMonitorStage) {
         slotMonitorStage.style.transformOrigin = '50% 0%';
-        slotMonitorStage.style.transform = 'translate3d(' + panX + 'px,' + panY + 'px,0) scaleX(' + zoomX + ') scaleY(' + zoomY + ')';
+        slotMonitorStage.style.transform =
+          'translate3d(' + panX + 'px,' + panY + 'px,0) ' +
+          'scale(' + marginScale + ') scaleX(' + zoomX + ') scaleY(' + zoomY + ')';
       }
 
-      const padRaw = Number.parseInt(composition.boxPadding ?? settings.boxPadding ?? 70, 10);
+      const padRaw = Number.parseInt(composition.boxPadding ?? settings.boxPadding ?? 55, 10);
       const pad = Math.min(90, Math.max(10, Number.isFinite(padRaw) ? padRaw : 70));
       const gapRaw = Number.parseInt(composition.topGap ?? settings.topGap ?? 25, 10);
       const topGap = Math.min(120, Math.max(0, Number.isFinite(gapRaw) ? gapRaw : 25));
@@ -1199,26 +1213,42 @@
       if (referenceContainer) referenceContainer.style.marginBottom = topGap + 'px';
 
       const hidden = !!settings.hideBoxBg;
-      const opacityRaw = Number.parseInt(settings.verseBoxOpacity ?? 78, 10);
-      const opacity = Math.min(100, Math.max(0, Number.isFinite(opacityRaw) ? opacityRaw : 100)) / 100;
-      const blendMode = ['default', 'multiply', 'darken'].includes(settings.verseBoxBlendMode) ? settings.verseBoxBlendMode : 'default';
-      const tint = blendMode === 'multiply' ? '#8499B8' : (blendMode === 'darken' ? '#243B5E' : '#0A193C');
+      const showGoldStroke = settings.showGoldStroke !== false;
+
+      // Match the Operator's actual canvas compositing path:
+      // Split BG + Multiply/Darken tint on the stage itself.
+      applySlotOperatorSplitBackground(
+        slotMonitorStage,
+        data.splitBg,
+        settings
+      );
+
+      // The old sibling overlay caused a different blend result.
       if (slotMonitorBlend) {
-        slotMonitorBlend.style.display = hidden || opacity <= 0 ? 'none' : 'block';
-        slotMonitorBlend.style.backgroundColor = tint;
-        slotMonitorBlend.style.opacity = String(opacity);
-        slotMonitorBlend.style.mixBlendMode = blendMode === 'default' ? 'normal' : blendMode;
+        slotMonitorBlend.style.setProperty('display', 'none', 'important');
       }
+
       if (slotMonitorStage) {
-        slotMonitorStage.style.border = hidden ? 'none' : '2px solid #A78336';
+        slotMonitorStage.style.border = hidden
+          ? 'none'
+          : (showGoldStroke ? '2px solid #A78336' : '2px solid transparent');
+
         slotMonitorStage.style.borderRadius = hidden ? '0px' : '64px';
-        slotMonitorStage.style.boxShadow = hidden ? 'none' : '0 10px 30px rgba(0,0,0,.60), inset 0 0 0 1px rgba(240,213,150,.20)';
+
+        slotMonitorStage.style.boxShadow = hidden
+          ? 'none'
+          : (showGoldStroke
+            ? '0 10px 30px rgba(0,0,0,.60), inset 0 0 0 1px rgba(240,213,150,.20)'
+            : '0 10px 30px rgba(0,0,0,.60)');
       }
-      setSlotOperatorPreviewBackground(data.bg || "url('/images/Bible%20BG.jpg')");
+
+      setSlotOperatorPreviewBackground(
+        data.bg || "url('/images/2024Background.webp')"
+      );
 
       if (dispRef) {
         dispRef.style.fontFamily = fonts.ref || 'Arial, Helvetica, sans-serif';
-        dispRef.style.fontWeight = fonts.refBold === false ? '400' : '700';
+        dispRef.style.fontWeight = fonts.refBold ? '700' : '400';
         dispRef.style.fontStyle = fonts.refItalic ? 'italic' : 'normal';
         dispRef.style.fontSize = (Number.parseInt(fonts.refSize, 10) || 65) + 'px';
         dispRef.style.textShadow = fonts.refShadow === false ? 'none' : '2px 3px 6px rgba(0,0,0,.85), 0 1px 3px rgba(0,0,0,.9)';
@@ -1226,14 +1256,14 @@
       if (dispVer) {
         dispVer.style.fontFamily = fonts.version || 'Arial, Helvetica, sans-serif';
         dispVer.style.fontWeight = fonts.verBold ? '700' : '400';
-        dispVer.style.fontStyle = fonts.verItalic === false ? 'normal' : 'italic';
+        dispVer.style.fontStyle = fonts.verItalic ? 'italic' : 'normal';
         dispVer.style.fontSize = (Number.parseInt(fonts.verSize, 10) || 60) + 'px';
         dispVer.style.color = '#FFFF00';
         dispVer.style.textShadow = fonts.verShadow === false ? 'none' : '2px 3px 6px rgba(0,0,0,.85), 0 1px 3px rgba(0,0,0,.9)';
       }
       if (dispBody) {
         dispBody.style.fontFamily = fonts.content || 'Arial, Helvetica, sans-serif';
-        dispBody.style.fontWeight = fonts.contentBold === false ? '400' : '700';
+        dispBody.style.fontWeight = fonts.contentBold ? '700' : '400';
         dispBody.style.fontStyle = fonts.contentItalic ? 'italic' : 'normal';
         dispBody.style.color = '#FFFFFF';
         dispBody.querySelectorAll('.word-span').forEach(word => {
@@ -1241,7 +1271,7 @@
         });
       }
       syncSlotOperatorBlendOverlay();
-      scheduleSlotOperatorPreviewTextFit();
+      requestAnimationFrame(fitSlotOperatorPreviewText);
     }
 
     if (window.ResizeObserver && slavePreviewViewport) {
@@ -1260,7 +1290,6 @@
     const slaveCtxMenu = document.getElementById('slaveCtxMenu');
     const ctxTransSearch = document.getElementById('ctxTransSearch');
     const ctxTransList = document.getElementById('ctxTransList');
-    const ctxHistorySubList = document.getElementById('ctxHistorySubList');
 
     opSlotSelect.value = String(mySlotIdx);
     if (myOperatorName) opNameInput.value = myOperatorName;
@@ -1344,58 +1373,6 @@
       if (recordHist && isLoggedIn && localSlotState.words.length > 0) {
         addVerseToHistory(localSlotState.reference, localSlotState.versionName, localSlotState.transId, localSlotState.words);
       }
-    }
-
-    function findBookIdx(rawBookInput, availableBooks) {
-      const clean = rawBookInput.toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (!clean) return -1;
-      if (BOOK_INDEX_ALIASES.hasOwnProperty(clean) && availableBooks.length === 66) {
-        return BOOK_INDEX_ALIASES[clean];
-      }
-      const numMatch = rawBookInput.trim().match(/^([1-3]|III|II|I)\s+(.*)/i);
-      if (numMatch) {
-        const rawNum = numMatch[1].toUpperCase();
-        const restText = numMatch[2].trim().toUpperCase();
-        let romanPrefix = "I ", arabicPrefix = "1 ";
-        if (rawNum === "2" || rawNum === "II") { romanPrefix = "II "; arabicPrefix = "2 "; }
-        if (rawNum === "3" || rawNum === "III") { romanPrefix = "III "; arabicPrefix = "3 "; }
-        const idx = availableBooks.findIndex(b => {
-          const bUp = b.toUpperCase();
-          return (bUp.startsWith(romanPrefix) || bUp.startsWith(arabicPrefix)) && bUp.includes(restText);
-        });
-        if (idx !== -1) return idx;
-      }
-      const cleanUpper = rawBookInput.trim().toUpperCase();
-      let idx = availableBooks.findIndex(b => b.toUpperCase() === cleanUpper);
-      if (idx !== -1) return idx;
-      return availableBooks.findIndex(b => {
-        const bUp = b.toUpperCase();
-        if (/^(I|II|III|1|2|3)\s/.test(bUp)) return false;
-        return bUp.includes(cleanUpper);
-      });
-    }
-
-    function localParseAndLoad(query) {
-      const match = (query || '').trim().match(/^([1-3]?\s*[a-zA-Z.\s-]+?)\s*(\d+)(?:\s*[:;.,\s-]\s*(\d+))?$/);
-      if (!match) return false;
-      const bData = bibleCache[localSlotState.transId];
-      if (!bData) return false;
-      const availableBooks = Object.keys(bData);
-      const bIdx = findBookIdx(match[1].trim(), availableBooks);
-      if (bIdx === -1 || !availableBooks[bIdx]) return false;
-
-      const foundBook = availableBooks[bIdx];
-      const chapQ = String(parseInt(match[2], 10));
-      const verseQ = match[3] ? String(parseInt(match[3], 10)) : '1';
-      if (bData[foundBook] && bData[foundBook][chapQ]) {
-        localSlotState.bookIndex = bIdx;
-        localSlotState.chapter = chapQ;
-        localSlotState.verse = bData[foundBook][chapQ][verseQ] ? verseQ : Object.keys(bData[foundBook][chapQ])[0];
-        localSlotState.highlighted = [];
-        renderLocalVerse(true);
-        return true;
-      }
-      return false;
     }
 
     function localNextVerse() {
@@ -1518,18 +1495,6 @@
       renderHistoryList();
     }
 
-    async function loadFromHistoryItem(item) {
-      if (item.transId && item.transId !== localSlotState.transId) {
-        await ensureBibleLoaded(item.transId);
-        localSlotState.transId = item.transId;
-        localSlotState.versionName = item.version;
-        transSelect.value = item.transId;
-        sendSlavePacket({ action: 'CHANGE_TRANS', transId: item.transId, versionName: item.version });
-      }
-      localParseAndLoad(item.reference);
-      sendSlavePacket({ action: 'QUERY_VERSE', query: item.reference });
-    }
-
     function renderHistoryList() {
       const q = (histFilterInput.value || '').trim().toLowerCase();
       const filtered = q
@@ -1559,7 +1524,6 @@
           <div class="history-item-ver">${item.version}</div>
           <div class="history-item-text">${item.text || ''}</div>
         `;
-        div.addEventListener('click', () => loadFromHistoryItem(item));
         histList.appendChild(div);
       });
     }
@@ -1571,14 +1535,14 @@
       renderHistoryList();
     });
 
-    /* SLOT_OPERATOR_SINGLE_TRANSPORT_V1 */
-    // BBL_SLOT_OPERATOR_ORDERED_HTTP_FALLBACK_V1: preserve click order while
-    // WebSocket is reconnecting; once the queue drains, WebSocket resumes as primary.
-    let fallbackPacketQueue = Promise.resolve();
-    let fallbackPacketCount = 0;
+    const SLAVE_ALLOWED_ACTIONS = new Set([
+      'JOIN', 'LEAVE', 'HEARTBEAT',
+      'NEXT_VERSE', 'PREV_VERSE', 'CHANGE_TRANS'
+    ]);
 
     function sendSlavePacket(actionPayload) {
       if (!isLoggedIn) return;
+      if (!actionPayload || !SLAVE_ALLOWED_ACTIONS.has(actionPayload.action)) return;
       const packet = {
         type: 'SLAVE_SLOT_PACKET',
         slotIndex: mySlotIdx,
@@ -1587,95 +1551,33 @@
         ...actionPayload,
         packetId: Date.now() + '_' + Math.random().toString(36).slice(2, 12)
       };
-
-      if (ws && ws.readyState === WebSocket.OPEN && fallbackPacketCount === 0) {
-        try {
-          ws.send(JSON.stringify(packet));
-          return;
-        } catch (error) {}
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(packet));
       }
-
-      // Never fire multiple fallback POSTs in parallel: out-of-order HTTP
-      // completion can otherwise make rapid Next/Back commands arrive reordered.
-      fallbackPacketCount += 1;
-      fallbackPacketQueue = fallbackPacketQueue
-        .catch(() => {})
-        .then(async () => {
-          const response = await fetch('/api/slave-action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(packet),
-            cache: 'no-store'
-          });
-          if (!response.ok) throw new Error('Slot command request failed: ' + response.status);
-        })
-        .catch(error => {
-          console.warn('Slot Operator command fallback failed:', error);
-        })
-        .finally(() => {
-          fallbackPacketCount = Math.max(0, fallbackPacketCount - 1);
-        });
+      fetch('/api/slave-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(packet)
+      }).catch(() => {});
     }
-
-    /* BBL_SLOT_NAV_STALE_STATE_GUARD_V1 */
-    let lastAppliedIncomingStateSignature = '';
-    let latestAcceptedOutputRevision = 0;
-    let latestIncomingApplyToken = 0;
 
     async function applyIncomingState(data) {
       if (!data) return;
-
-      let incomingSignature = '';
-      try { incomingSignature = JSON.stringify(data); } catch (error) {}
-
-      const incomingRevision = Number(data.__outputStateRevision);
-      const hasOutputRevision = Number.isFinite(incomingRevision) && incomingRevision > 0;
-
-      // WebSocket updates are authoritative and ordered. A slower /api/pilots
-      // response must never roll the Slot Operator preview back to an older verse.
-      if (incomingSignature && incomingSignature === lastAppliedIncomingStateSignature) return;
-      if (hasOutputRevision && latestAcceptedOutputRevision > 0 && incomingRevision <= latestAcceptedOutputRevision) return;
-      if (hasOutputRevision) latestAcceptedOutputRevision = incomingRevision;
-
-      // Async translation loads can finish after a newer state has arrived.
-      // Only the most recently received state is allowed to touch the UI/cursor.
-      const applyToken = ++latestIncomingApplyToken;
-      const isStillCurrent = () => applyToken === latestIncomingApplyToken &&
-        (!hasOutputRevision || incomingRevision === latestAcceptedOutputRevision);
-
       latestOutputPayload = data;
       if (data.pilots) updateSlotDropdownLocks(data.pilots);
-
       const sourceSlots = data.allSlots || data.slots;
       if (Array.isArray(sourceSlots)) {
         const slotObj = sourceSlots[mySlotIdx];
         if (slotObj && Array.isArray(slotObj.words) && slotObj.words.length > 0) {
-          const incomingTransId = slotObj.transId ? String(slotObj.transId) : localSlotState.transId;
-          if (incomingTransId && incomingTransId !== localSlotState.transId) {
-            await ensureBibleLoaded(incomingTransId);
-            if (!isStillCurrent()) return;
-            if (bibleCache[incomingTransId]) {
-              localSlotState.transId = incomingTransId;
-              transSelect.value = incomingTransId;
-            }
-          }
-
-          if (!isStillCurrent()) return;
-
           const ref = slotObj.reference || 'GENESIS 1:1';
           const ver = slotObj.version || 'ANG DATING BIBLIA';
           const words = slotObj.words;
 
-          // Keep the navigation cursor and the rendered verse in one revision.
-          const incomingBookIndex = Number(slotObj.bookIndex);
-          if (Number.isInteger(incomingBookIndex) && incomingBookIndex >= 0) {
-            localSlotState.bookIndex = incomingBookIndex;
-          }
-          if (slotObj.chapter !== undefined && slotObj.chapter !== null) {
-            localSlotState.chapter = String(slotObj.chapter);
-          }
-          if (slotObj.verse !== undefined && slotObj.verse !== null) {
-            localSlotState.verse = String(slotObj.verse);
+          if (slotObj.transId && slotObj.transId !== localSlotState.transId) {
+            localSlotState.transId = slotObj.transId;
+            localSlotState.versionName = ver;
+            transSelect.value = slotObj.transId;
+            ensureBibleLoaded(slotObj.transId);
           }
 
           localSlotState.reference = ref;
@@ -1691,16 +1593,28 @@
           if (isLoggedIn) addVerseToHistory(ref, ver, localSlotState.transId, words);
 
           const mode = parseInt(data.displayMode, 10) || 1;
-          const displayOrder = Array.isArray(data.displayOrder) ? data.displayOrder : [0, 1, 2, 3];
-          const isLive = displayOrder.slice(0, mode).some(slotId => Number(slotId) === mySlotIdx);
+          const requestedOrder = Array.isArray(data.outputSlotOrder)
+            ? data.outputSlotOrder : [0, 1, 2, 3];
+          const normalizedOrder = [];
+
+          requestedOrder.forEach(raw => {
+            const index = Number(raw);
+            if (Number.isInteger(index) && index >= 0 && index < 4 &&
+                !normalizedOrder.includes(index)) {
+              normalizedOrder.push(index);
+            }
+          });
+
+          [0, 1, 2, 3].forEach(index => {
+            if (!normalizedOrder.includes(index)) normalizedOrder.push(index);
+          });
+
+          const isLive = normalizedOrder.slice(0, mode).includes(mySlotIdx);
           liveStatusBadge.style.background = isLive ? '#ef4444' : '#334155';
           liveStatusBadge.style.color = '#ffffff';
           liveStatusBadge.textContent = isLive ? '● LIVE ON OUTPUT' : '● STAGING MODE';
         }
       }
-
-      if (!isStillCurrent()) return;
-      lastAppliedIncomingStateSignature = incomingSignature;
       syncSlotOperatorOutputPreview(data);
     }
 
@@ -1726,25 +1640,15 @@
     }
     connectSocket();
 
-    // Keep one recovery poll in flight at a time. WebSocket is the low-latency
-    // state path; this poll is only a fallback for locks/state after reconnects.
-    let slotPilotPollInFlight = false;
-    async function pollSlotPilotState() {
-      if (slotPilotPollInFlight) return;
-      slotPilotPollInFlight = true;
-      try {
-        const response = await fetch('/api/pilots', { cache: 'no-store' });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (data && data.pilots) updateSlotDropdownLocks(data.pilots);
-        if (data && data.state) await applyIncomingState(data.state);
-      } catch (error) {
-      } finally {
-        slotPilotPollInFlight = false;
-      }
-    }
-    pollSlotPilotState();
-    setInterval(pollSlotPilotState, 900);
+    setInterval(() => {
+      fetch('/api/pilots')
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.pilots) updateSlotDropdownLocks(d.pilots);
+          if (d && d.state) applyIncomingState(d.state);
+        })
+        .catch(() => {});
+    }, 900);
 
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1808,22 +1712,6 @@
       if (isLoggedIn) sendSlavePacket({ action: 'LEAVE' });
     });
 
-    function triggerLoadVerse() {
-      const q = verseInput.value.trim();
-      if (!q) return;
-      localParseAndLoad(q);
-      sendSlavePacket({ action: 'QUERY_VERSE', query: q });
-      verseInput.select();
-    }
-
-    loadVerseBtn.addEventListener('click', triggerLoadVerse);
-    verseInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        triggerLoadVerse();
-      }
-    });
-
     prevBtn.addEventListener('click', () => {
       localPrevVerse();
       sendSlavePacket({ action: 'PREV_VERSE' });
@@ -1847,12 +1735,6 @@
       const newId = transSelect.value;
       const newName = transSelect.selectedOptions[0]?.textContent || 'ANG DATING BIBLIA';
       switchTranslationTo(newId, newName);
-    });
-
-    // Click on Reference Title to focus Verse Input
-    dispRef.addEventListener('click', () => {
-      verseInput.focus();
-      verseInput.select();
     });
 
     // ========================================================================
@@ -1883,28 +1765,6 @@
         });
     }
 
-    function populateCtxHistory() {
-      ctxHistorySubList.innerHTML = '';
-      if (slotHistory.length === 0) {
-        ctxHistorySubList.innerHTML = '<div style="padding:12px 14px; color:#64748b; font-size:12px;">Walang nakatalang history.</div>';
-        return;
-      }
-      slotHistory.slice(0, 30).forEach(h => {
-        const div = document.createElement('div');
-        div.className = 'ctx-sub-option';
-        div.innerHTML = `
-          <span style="font-weight:700; color:#38bdf8;">${h.reference}</span>
-          <small style="color:#facc15; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${h.version}</small>
-        `;
-        div.addEventListener('click', (e) => {
-          e.stopPropagation();
-          closeCtxMenu();
-          loadFromHistoryItem(h);
-        });
-        ctxHistorySubList.appendChild(div);
-      });
-    }
-
     ctxTransSearch.addEventListener('click', (e) => e.stopPropagation());
     ctxTransSearch.addEventListener('input', (e) => populateCtxTranslations(e.target.value));
 
@@ -1916,14 +1776,12 @@
     }
 
     document.getElementById('ctxTransMenu').addEventListener('mouseenter', () => adjustSubmenuPos(document.getElementById('ctxTransSubmenu')));
-    document.getElementById('ctxHistoryMenu').addEventListener('mouseenter', () => adjustSubmenuPos(document.getElementById('ctxHistorySubmenu')));
 
     document.getElementById('slaveCardBox').addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
       ctxTransSearch.value = '';
       populateCtxTranslations('');
-      populateCtxHistory();
       slaveCtxMenu.classList.add('open');
 
       const w = 248, h = 210;
@@ -1933,11 +1791,6 @@
       slaveCtxMenu.style.top = Math.max(8, y) + 'px';
     });
 
-    document.getElementById('ctxChangeVerse').addEventListener('click', () => {
-      closeCtxMenu();
-      verseInput.focus();
-      verseInput.select();
-    });
     document.getElementById('ctxPrevVerse').addEventListener('click', () => {
       closeCtxMenu();
       localPrevVerse();
@@ -1965,10 +1818,6 @@
         e.preventDefault();
         localNextVerse();
         sendSlavePacket({ action: 'NEXT_VERSE' });
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        verseInput.focus();
-        verseInput.select();
       } else if (e.key === 'Escape') {
         closeCtxMenu();
       }

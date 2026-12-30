@@ -838,6 +838,7 @@
         <button type="button" class="mode-pill" data-mode="3" title="Left-click: select layout · Right-click: adjust layout settings">3 Split</button>
         <button type="button" class="mode-pill" data-mode="4" title="Left-click: select layout · Right-click: adjust layout settings">4 Grid (2x2)</button>
       </div>
+      <button type="button" id="resetOutputOrderBtn" class="std-btn" title="Restore Output order to Slot 1, 2, 3, 4">↺ Reset Order</button>
 
   </header>
 
@@ -888,7 +889,7 @@
     <div class="slot-card active-slot live-slot" data-slot="0" draggable="true">
       <div class="slot-header">
         <div class="slot-left-meta">
-          <span class="drag-dots" title="Drag to swap slot">⠿</span>
+          <span class="drag-dots" title="Drag to reorder Output and Operator positions; verse stays assigned to this Slot">⠿</span>
           <span class="slot-title" id="slotTitle0">Slot 1: GENESIS 1:1</span>
           <span class="slot-badge live" id="slotBadge0">● LIVE</span>
         </div>
@@ -906,7 +907,7 @@
     <div class="slot-card staging-slot" data-slot="1" draggable="true">
       <div class="slot-header">
         <div class="slot-left-meta">
-          <span class="drag-dots" title="Drag to swap slot">⠿</span>
+          <span class="drag-dots" title="Drag to reorder Output and Operator positions; verse stays assigned to this Slot">⠿</span>
           <span class="slot-title" id="slotTitle1">Slot 2: GENESIS 1:1</span>
           <span class="slot-badge staging" id="slotBadge1">● STAGING</span>
         </div>
@@ -924,7 +925,7 @@
     <div class="slot-card staging-slot" data-slot="2" draggable="true">
       <div class="slot-header">
         <div class="slot-left-meta">
-          <span class="drag-dots" title="Drag to swap slot">⠿</span>
+          <span class="drag-dots" title="Drag to reorder Output and Operator positions; verse stays assigned to this Slot">⠿</span>
           <span class="slot-title" id="slotTitle2">Slot 3: GENESIS 1:2</span>
           <span class="slot-badge staging" id="slotBadge2">● STAGING</span>
         </div>
@@ -942,7 +943,7 @@
     <div class="slot-card staging-slot" data-slot="3" draggable="true">
       <div class="slot-header">
         <div class="slot-left-meta">
-          <span class="drag-dots" title="Drag to swap slot">⠿</span>
+          <span class="drag-dots" title="Drag to reorder Output and Operator positions; verse stays assigned to this Slot">⠿</span>
           <span class="slot-title" id="slotTitle3">Slot 4: GENESIS 1:3</span>
           <span class="slot-badge staging" id="slotBadge3">● STAGING</span>
         </div>
@@ -1416,7 +1417,7 @@
     </div>
   </div>
 
-  <script src="operator.js?v=20261126-multiply-intensity-v1"></script>
+  <script src="operator.js?v=20261231-pilot-join-isolation-v3"></script>
 
   <script id="QUICK_VERSE_HISTORY_PANEL">
     (function initQuickVerseHistoryPanel() {
